@@ -29,10 +29,11 @@ async function addSession(tutor: string, categoryId: string, title: string, skil
   return view.id;
 }
 
-async function addSlot(tutor: string, sessionId: string, days: number, hour: number, capacity: number) {
+async function addSlot(tutor: string, sessionId: string, days: number, hour: number, capacity: number, venue?: string) {
   const at = (h: number) => daysFromNow(t.clock.now(), days, h);
+  const place = venue ? { mode: 'face_to_face' as const, venue } : { mode: 'online' as const };
   const [slot] = await createSlots(t.deps, tutor, new Types.ObjectId(sessionId), {
-    slots: [{ startsAt: at(hour), endsAt: at(hour + 1), capacity }],
+    slots: [{ startsAt: at(hour), endsAt: at(hour + 1), capacity, ...place }],
   });
   return slot!.id;
 }
@@ -72,7 +73,7 @@ beforeAll(async () => {
 
   ids['javaSlot'] = await addSlot(ids['maria'], ids['java'], 1, 2, 3);
   ids['javaFull'] = await addSlot(ids['maria'], ids['java'], 2, 2, 2);
-  ids['javaLater'] = await addSlot(ids['maria'], ids['java'], 3, 2, 4);
+  ids['javaLater'] = await addSlot(ids['maria'], ids['java'], 3, 2, 4, 'Room 301, CCS Building');
   ids['javaCancelled'] = await addSlot(ids['maria'], ids['java'], 4, 2, 4);
   ids['calcSlot'] = await addSlot(ids['jorge'], ids['calc'], 1, 5, 2);
   await addSlot(ids['liza'], ids['python'], 1, 7, 5);
@@ -152,11 +153,11 @@ describe('session page', () => {
 
   it('lists upcoming slots with seats left, including full ones, but not cancelled ones', async () => {
     const res = await get(`/sessions/${ids['java']}/slots`);
-    const slots = (res.body as { slots: { id: string; seatsLeft: number; full: boolean }[] }).slots;
-    expect(slots.map((s) => [s.id, s.seatsLeft, s.full])).toEqual([
-      [ids['javaSlot'], 2, false],
-      [ids['javaFull'], 0, true],
-      [ids['javaLater'], 4, false],
+    const slots = (res.body as { slots: { id: string; seatsLeft: number; full: boolean; mode: string; venue?: string }[] }).slots;
+    expect(slots.map((s) => [s.id, s.seatsLeft, s.full, s.mode, s.venue])).toEqual([
+      [ids['javaSlot'], 2, false, 'online', undefined],
+      [ids['javaFull'], 0, true, 'online', undefined],
+      [ids['javaLater'], 4, false, 'face_to_face', 'Room 301, CCS Building'],
     ]);
   });
 

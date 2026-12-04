@@ -1,5 +1,5 @@
 import type { CategoryDoc } from '../../models/category.js';
-import type { SlotDoc } from '../../models/slot.js';
+import type { SlotDoc, SlotMode } from '../../models/slot.js';
 import type { TutoringSessionDoc } from '../../models/tutoring-session.js';
 import { toPublicUser, type PublicUser, type PublicUserSource } from '../users/presenter.js';
 
@@ -50,13 +50,19 @@ export interface SlotView {
   startsAt: string;
   endsAt: string;
   topic?: string;
+  mode: SlotMode;
+  /** Where a face-to-face class meets; absent for online slots. */
+  venue?: string;
   capacity: number;
   seatsLeft: number;
   full: boolean;
   status: string;
 }
 
-type SlotRow = Pick<SlotDoc, '_id' | 'session' | 'startsAt' | 'endsAt' | 'topic' | 'capacity' | 'bookedCount' | 'status'>;
+type SlotRow = Pick<
+  SlotDoc,
+  '_id' | 'session' | 'startsAt' | 'endsAt' | 'topic' | 'mode' | 'venue' | 'capacity' | 'bookedCount' | 'status'
+>;
 
 export function toSlotView(s: SlotRow): SlotView {
   const seatsLeft = Math.max(0, s.capacity - s.bookedCount);
@@ -66,6 +72,8 @@ export function toSlotView(s: SlotRow): SlotView {
     startsAt: s.startsAt.toISOString(),
     endsAt: s.endsAt.toISOString(),
     topic: s.topic ?? undefined,
+    mode: s.mode,
+    venue: s.mode === 'face_to_face' ? (s.venue ?? undefined) : undefined,
     capacity: s.capacity,
     seatsLeft,
     full: seatsLeft === 0,

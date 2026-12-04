@@ -105,6 +105,9 @@ const envSchema = z
     ROSTER_STRONG_MATCH_SCORE: int(85),
     // Seats a tutor may open per slot, by tutor level: "fromLevel:maxSeats,...".
     SLOT_SEATS_BY_LEVEL: seatTiers('1:2,3:5,5:10,7:20'),
+    // People one video call may hold, the tutor included; online slots get one seat fewer.
+    // Face-to-face classes aren't limited by this, only by the tutor's level.
+    VIDEO_CALL_MAX_PEOPLE: z.coerce.number().int().min(2).max(MAX_SEATS_PER_SLOT + 1).default(10),
   })
   .superRefine((env, ctx) => {
     if (!isValidTimeZone(env.BUSINESS_TIMEZONE)) {
@@ -207,6 +210,7 @@ function toConfig(env: z.infer<typeof envSchema>) {
       referralRewardPoints: env.REFERRAL_REWARD_POINTS,
       rosterStrongMatchScore: env.ROSTER_STRONG_MATCH_SCORE,
       slotSeatsByLevel: env.SLOT_SEATS_BY_LEVEL,
+      videoCallMaxPeople: env.VIDEO_CALL_MAX_PEOPLE,
     },
   } as const;
 }

@@ -267,15 +267,23 @@ describe('changing and cancelling slots', () => {
   });
 });
 
-describe('seats per slot grow with the tutor’s level', () => {
+describe('seats per slot: by level, and an online class fits one video call', () => {
+  const ROOM = 'Room 301, CCS Building';
   let jorgeNow: string; // fresh tokens: the schedule test above moved the clock past the old ones
   let learnerNow: string;
   let cppId: string;
+  let faceToFaceId: string; // 20 seats at level 8
+  let onlineNineId: string; // 9 seats at level 8
   const setJorgeLevel = (level: number) => User.updateOne({ username: 'tt.jorge' }, { $set: { level } });
-  const addCppSlot = (days: number, hour: number, capacity: number) =>
+  const addCppSlot = (days: number, hour: number, capacity: number, venue?: string) =>
     as(jorgeNow).post(`/tutor/sessions/${cppId}/slots`, {
-      slots: [{ startsAt: day(days, hour), endsAt: day(days, hour + 1), capacity }],
+      slots: [
+        { startsAt: day(days, hour), endsAt: day(days, hour + 1), capacity, ...(venue ? { mode: 'face_to_face', venue } : {}) },
+      ],
     });
+  const editSlot = (id: string, body: object) => as(jorgeNow).patch(`/tutor/slots/${id}`, body);
+  const firstSlot = (res: request.Response) =>
+    (res.body as { slots: { id: string; mode: string; venue?: string }[] }).slots[0]!;
 
   beforeAll(async () => {
     jorgeNow = (await loginAs(t.app, 'tt.jorge')).accessToken;
@@ -284,11 +292,16 @@ describe('seats per slot grow with the tutor’s level', () => {
     cppId = (res.body as { session: { id: string } }).session.id;
   });
 
-  it('shows the tutor their limit and what the next level unlocks', async () => {
+  it('shows the tutor their limits and what the next level unlocks', async () => {
     const res = await as(jorgeNow).get('/tutor/limits');
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({
-      seats: { level: 1, maxSeatsPerSlot: 2, next: { level: 3, maxSeatsPerSlot: 5 } },
+      seats: {
+        level: 1,
+        videoCallMaxPeople: 10,
+        online: { maxSeats: 2, next: { level: 3, maxSeats: 5 } },
+        faceToFace: { maxSeats: 2, next: { level: 3, maxSeats: 5 } },
+      },
       seatTiers: [
         { fromLevel: 1, maxSeats: 2 },
         { fromLevel: 3, maxSeats: 5 },
@@ -310,50 +323,130 @@ describe('seats per slot grow with the tutor’s level', () => {
     expect(res.status).toBe(400);
     expect((res.body as ErrorBody).error).toMatchObject({
       code: 'seats_above_level_limit',
-      message: 'At level 1 you can open up to 2 seats per slot. Reach level 3 to open up to 5.',
-      details: { index: 1, level: 1, maxSeatsPerSlot: 2, next: { level: 3, maxSeatsPerSlot: 5 } },
+      message: 'At level 1 you can open up to 2 seats per online slot. Reach level 3 to open up to 5.',
+      details: { index: 1, mode: 'online', level: 1, maxSeats: 2, next: { level: 3, maxSeats: 5 } },
     });
     expect(await Slot.countDocuments({ session: cppId })).toBe(0);
 
     expect((await addCppSlot(10, 1, 2)).status).toBe(201);
   });
 
-  it('levelling up unlocks more seats, up to the top tier', async () => {
+  it('face-to-face classes need a venue; online ones meet in the call', async () => {
+    const noVenue = await as(jorgeNow).post(`/tutor/sessions/${cppId}/slots`, {
+      slots: [{ startsAt: day(10, 3), endsAt: day(10, 4), capacity: 2, mode: 'face_to_face' }],
+    });
+    expect((noVenue.body as ErrorBody).error).toMatchObject({ code: 'validation_failed', details: [{ path: 'slots.0.venue' }] });
+
+    const inPerson = await addCppSlot(10, 3, 2, ROOM);
+    expect(inPerson.status).toBe(201);
+    expect(firstSlot(inPerson)).toMatchObject({ mode: 'face_to_face', venue: ROOM, capacity: 2 });
+
+    const online = await as(jorgeNow).post(`/tutor/sessions/${cppId}/slots`, {
+      slots: [{ startsAt: day(10, 5), endsAt: day(10, 6), capacity: 1, venue: ROOM }],
+    });
+    expect(firstSlot(online).mode).toBe('online');
+    expect(firstSlot(online)).not.toHaveProperty('venue');
+  });
+
+  it('an online slot takes at most 9 learners (10 in the call with the tutor); face to face can take more', async () => {
     await setJorgeLevel(4);
     expect((await addCppSlot(11, 1, 5)).status).toBe(201);
     expect(errorCode(await addCppSlot(11, 3, 6))).toBe('seats_above_level_limit');
+    expect(errorCode(await addCppSlot(11, 3, 6, ROOM))).toBe('seats_above_level_limit');
 
     await setJorgeLevel(8);
-    expect((await as(jorgeNow).get('/tutor/limits')).body).toMatchObject({ seats: { level: 8, maxSeatsPerSlot: 20, next: null } });
-    expect((await addCppSlot(11, 3, 20)).status).toBe(201);
-    const tooBig = await addCppSlot(11, 5, 21);
-    expect((tooBig.body as ErrorBody).error).toMatchObject({
-      code: 'seats_above_level_limit',
-      message: 'At level 8 you can open up to 20 seats per slot.',
-      details: { maxSeatsPerSlot: 20, next: null },
+    expect((await as(jorgeNow).get('/tutor/limits')).body).toMatchObject({
+      seats: { level: 8, online: { maxSeats: 9, next: null }, faceToFace: { maxSeats: 20, next: null } },
+    });
+    const nine = await addCppSlot(11, 3, 9);
+    expect(nine.status).toBe(201);
+    onlineNineId = firstSlot(nine).id;
+
+    const ten = await addCppSlot(11, 5, 10);
+    expect(ten.status).toBe(400);
+    expect((ten.body as ErrorBody).error).toMatchObject({
+      code: 'seats_above_video_call_limit',
+      message:
+        'A video call holds up to 10 people including you, so an online slot can have up to 9 learners. ' +
+        'A face-to-face class can have up to 20 at your level.',
+      details: { mode: 'online', maxSeats: 9, videoCallMaxPeople: 10, faceToFaceMaxSeats: 20 },
+    });
+
+    const twenty = await addCppSlot(11, 5, 20, ROOM);
+    expect(twenty.status).toBe(201);
+    faceToFaceId = firstSlot(twenty).id;
+    expect((await addCppSlot(11, 7, 21, ROOM)).body).toMatchObject({
+      error: {
+        code: 'seats_above_level_limit',
+        message: 'At level 8 you can open up to 20 seats per face-to-face slot.',
+        details: { mode: 'face_to_face', maxSeats: 20, next: null },
+      },
     });
   });
 
   it('after the limit drops, a slot may keep or lower its seats but not grow past it', async () => {
-    const id = String((await Slot.findOne({ session: cppId, capacity: 20 }).lean())!._id);
     await setJorgeLevel(1);
-
-    expect((await as(jorgeNow).patch(`/tutor/slots/${id}`, { topic: 'Constructors' })).status).toBe(200);
-    expect((await as(jorgeNow).patch(`/tutor/slots/${id}`, { startsAt: day(12, 1), endsAt: day(12, 2) })).status).toBe(200);
-    expect((await as(jorgeNow).patch(`/tutor/slots/${id}`, { capacity: 10 })).body).toMatchObject({ slot: { capacity: 10 } });
-    const grow = await as(jorgeNow).patch(`/tutor/slots/${id}`, { capacity: 11 });
-    expect((grow.body as ErrorBody).error).toMatchObject({ code: 'seats_above_level_limit', details: { maxSeatsPerSlot: 2 } });
+    expect((await editSlot(faceToFaceId, { topic: 'Constructors' })).status).toBe(200);
+    expect((await editSlot(faceToFaceId, { startsAt: day(12, 1), endsAt: day(12, 2) })).status).toBe(200);
+    expect((await editSlot(faceToFaceId, { capacity: 10 })).body).toMatchObject({ slot: { capacity: 10 } });
+    const grow = await editSlot(faceToFaceId, { capacity: 11 });
+    expect((grow.body as ErrorBody).error).toMatchObject({
+      code: 'seats_above_level_limit',
+      details: { mode: 'face_to_face', maxSeats: 2 },
+    });
     expect((grow.body as ErrorBody).error.details).not.toHaveProperty('index');
   });
 
-  it('picks the tier for any level, skipping tiers that add no seats', () => {
+  it('switches between online and face to face only within the limits and before anyone books', async () => {
+    await setJorgeLevel(8);
+    // 10 learners don't fit in one video call.
+    expect(errorCode(await editSlot(faceToFaceId, { mode: 'online' }))).toBe('seats_above_video_call_limit');
+
+    expect(errorCode(await editSlot(onlineNineId, { mode: 'face_to_face' }))).toBe('venue_required');
+    const toRoom = await editSlot(onlineNineId, { mode: 'face_to_face', venue: 'Library Room B', capacity: 15 });
+    expect(toRoom.body).toMatchObject({ slot: { mode: 'face_to_face', venue: 'Library Room B', capacity: 15 } });
+    const backOnline = await editSlot(onlineNineId, { mode: 'online', capacity: 9 });
+    expect(backOnline.body).toMatchObject({ slot: { mode: 'online', capacity: 9 } });
+    expect((backOnline.body as { slot: object }).slot).not.toHaveProperty('venue');
+    expect(await Slot.findById(onlineNineId).select({ venue: 1 }).lean()).not.toHaveProperty('venue');
+
+    // Once booked, the class type is fixed, but the room can still change.
+    await Slot.updateOne({ _id: faceToFaceId }, { $set: { bookedCount: 3 } });
+    expect((await editSlot(faceToFaceId, { mode: 'online', capacity: 5 })).body).toMatchObject({
+      error: {
+        code: 'slot_has_bookings',
+        message: 'Learners have already booked this as a face-to-face class, so that can’t change.',
+      },
+    });
+    const newRoom = await editSlot(faceToFaceId, { venue: 'Room 302, CCS Building' });
+    expect(newRoom.body).toMatchObject({ slot: { mode: 'face_to_face', venue: 'Room 302, CCS Building', seatsLeft: 7 } });
+  });
+
+  it('works out each limit from the level tiers and the call size', () => {
     const tiers = [
       { fromLevel: 1, maxSeats: 2 },
-      { fromLevel: 3, maxSeats: 2 },
+      { fromLevel: 3, maxSeats: 2 }, // adds nothing: skipped as "next"
       { fromLevel: 6, maxSeats: 8 },
+      { fromLevel: 9, maxSeats: 12 },
     ];
-    expect(seatLimitFor(tiers, 1)).toEqual({ level: 1, maxSeatsPerSlot: 2, next: { level: 6, maxSeatsPerSlot: 8 } });
-    expect(seatLimitFor(tiers, 5)).toEqual({ level: 5, maxSeatsPerSlot: 2, next: { level: 6, maxSeatsPerSlot: 8 } });
-    expect(seatLimitFor(tiers, 30)).toEqual({ level: 30, maxSeatsPerSlot: 8, next: null });
+    expect(seatLimitFor(tiers, 1, 10)).toEqual({
+      level: 1,
+      videoCallMaxPeople: 10,
+      online: { maxSeats: 2, next: { level: 6, maxSeats: 8 } },
+      faceToFace: { maxSeats: 2, next: { level: 6, maxSeats: 8 } },
+    });
+    expect(seatLimitFor(tiers, 6, 10)).toMatchObject({
+      online: { maxSeats: 8, next: { level: 9, maxSeats: 9 } },
+      faceToFace: { maxSeats: 8, next: { level: 9, maxSeats: 12 } },
+    });
+    expect(seatLimitFor(tiers, 30, 10)).toMatchObject({
+      online: { maxSeats: 9, next: null },
+      faceToFace: { maxSeats: 12, next: null },
+    });
+    // A 3-person call caps online classes at 2 learners, whatever the level.
+    expect(seatLimitFor(tiers, 1, 3)).toMatchObject({
+      online: { maxSeats: 2, next: null },
+      faceToFace: { next: { level: 6 } },
+    });
   });
 });

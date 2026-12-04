@@ -4,6 +4,10 @@ import { wholeNumber } from './common.js';
 export const SLOT_STATUSES = ['scheduled', 'live', 'completed', 'cancelled'] as const;
 export type SlotStatus = (typeof SLOT_STATUSES)[number];
 
+/** Online slots meet in the app's video call (up to VIDEO_CALL_MAX_PEOPLE); face-to-face ones at a venue. */
+export const SLOT_MODES = ['online', 'face_to_face'] as const;
+export type SlotMode = (typeof SLOT_MODES)[number];
+
 /**
  * One dated time of a session ("Tue, Dec 8, 10:00 to 11:00 AM", 3 seats), replacing v1's
  * weekly available_times. A tutor's open slots never overlap (checked under a per-tutor lock).
@@ -16,11 +20,13 @@ const slotSchema = new Schema(
     startsAt: { type: Date, required: true },
     endsAt: { type: Date, required: true },
     topic: { type: String, trim: true, maxlength: 200 },
+    mode: { type: String, enum: SLOT_MODES, default: 'online', required: true },
+    venue: { type: String, trim: true, maxlength: 120 }, // face-to-face only, e.g. "Room 301, CCS Building"
     capacity: { ...wholeNumber(1), min: 1 },
     bookedCount: wholeNumber(0),
     status: { type: String, enum: SLOT_STATUSES, default: 'scheduled' },
 
-    // Live sessions (Phase 6).
+    // Live sessions (Phase 6). Only online slots get a video room.
     roomName: { type: String },
     liveStartedAt: { type: Date },
     endedAt: { type: Date },

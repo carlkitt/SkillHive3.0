@@ -4,11 +4,11 @@ import type { Deps } from '../../deps.js';
 import { withTransaction } from '../../db/connect.js';
 import { badRequest, conflict, forbidden, notFound } from '../../lib/errors.js';
 import { pageSchema, toPage, type Page } from '../../http/validate.js';
-import { Slot, type SlotStatus } from '../../models/slot.js';
+import { Slot, SLOT_MODES, type SlotStatus } from '../../models/slot.js';
 import { TutoringSession } from '../../models/tutoring-session.js';
 import { User } from '../../models/user.js';
 import { toSlotView, type SlotView } from '../catalog/presenter.js';
-import { RULES, seatLimitError, seatLimitFor, type SeatLimit } from './rules.js';
+import { assertSeatsAllowed, RULES, seatLimitFor, type SeatLimit } from './rules.js';
 
 const MINUTE = 60_000;
 const OPEN: SlotStatus[] = ['scheduled', 'live'];
@@ -26,12 +26,24 @@ const slotFields = {
   capacity: z.number().int().min(1).max(RULES.slot.maxCapacity),
 };
 
+const modeField = z.enum(SLOT_MODES);
+const venueField = z.string().trim().min(2, 'Add where the class meets, e.g. "Room 301, CCS Building".').max(120);
+const VENUE_REQUIRED = 'A face-to-face class needs a venue, e.g. "Room 301, CCS Building".';
+
+/** A new slot: online unless it says otherwise. A venue sent with an online slot is dropped. */
+const newSlotSchema = z
+  .object({ ...slotFields, mode: modeField.default('online'), venue: venueField.optional() })
+  .superRefine((slot, ctx) => {
+    if (slot.mode === 'face_to_face' && !slot.venue) ctx.addIssue({ code: 'custom', path: ['venue'], message: VENUE_REQUIRED });
+  })
+  .transform(({ venue, ...slot }) => (slot.mode === 'face_to_face' ? { ...slot, venue } : slot));
+
 export const createSlotsSchema = z.object({
-  slots: z.array(z.object(slotFields)).min(1).max(RULES.slot.maxPerRequest),
+  slots: z.array(newSlotSchema).min(1).max(RULES.slot.maxPerRequest),
 });
 
 export const updateSlotSchema = z
-  .object({ ...slotFields, topic: z.string().trim().max(200).nullable() })
+  .object({ ...slotFields, topic: z.string().trim().max(200).nullable(), mode: modeField, venue: venueField })
   .partial()
   .strict();
 
@@ -82,7 +94,11 @@ async function lockSchedule(tutorId: string, session: ClientSession): Promise<{ 
 export async function getSeatLimit(deps: Deps, tutorId: string, session?: ClientSession): Promise<SeatLimit> {
   const tutor = await User.findById(tutorId).select({ level: 1 }).session(session ?? null).lean();
   if (!tutor) throw notFound('Tutor not found.');
-  return seatLimitFor(deps.config.business.slotSeatsByLevel, tutor.level);
+  return seatLimitAt(deps, tutor.level);
+}
+
+function seatLimitAt(deps: Deps, level: number): SeatLimit {
+  return seatLimitFor(deps.config.business.slotSeatsByLevel, level, deps.config.business.videoCallMaxPeople);
 }
 
 /** The tutor's open slot (scheduled or live) that overlaps the range; touching ends don't overlap. */
@@ -136,10 +152,8 @@ export async function createSlots(
     if (!owned.active) throw conflict('session_inactive', 'Turn this session back on before adding slots.');
 
     const { level } = await lockSchedule(tutorId, session);
-    const limit = seatLimitFor(deps.config.business.slotSeatsByLevel, level);
-    input.slots.forEach((slot, index) => {
-      if (slot.capacity > limit.maxSeatsPerSlot) throw seatLimitError(limit, index);
-    });
+    const limit = seatLimitAt(deps, level);
+    input.slots.forEach((slot, index) => assertSeatsAllowed(limit, slot.mode, slot.capacity, index));
     for (const slot of sorted) {
       const other = await findOverlap(tutorId, slot, session);
       if (other) throw overlapError(other, slot.index);
@@ -153,9 +167,10 @@ export async function createSlots(
 }
 
 /**
- * Changes a slot that hasn't started. Times move only while nobody has booked (learners booked
- * that time); capacity never drops below the seats already taken. The update filter repeats both
- * checks, so a booking that lands in between can't be lost.
+ * Changes a slot that hasn't started. Time and class type (online or face to face) change only
+ * while nobody has booked, since learners booked exactly that; capacity never drops below the
+ * seats already taken. The update filter repeats both checks, so a booking that lands in between
+ * can't be lost. The venue may change after booking (a room swap); Phase 5 notifies the learners.
  */
 export async function updateSlot(
   deps: Deps,
@@ -182,12 +197,20 @@ export async function updateSlot(
       const other = await findOverlap(tutorId, range, session, slot._id);
       if (other) throw overlapError(other);
     }
+    const mode = input.mode ?? slot.mode;
+    const modeChanged = mode !== slot.mode;
+    if (modeChanged && slot.bookedCount > 0) {
+      const booked = slot.mode === 'online' ? 'an online class' : 'a face-to-face class';
+      throw conflict('slot_has_bookings', `Learners have already booked this as ${booked}, so that can’t change.`);
+    }
+    const venue = mode === 'face_to_face' ? (input.venue ?? slot.venue ?? undefined) : undefined;
+    if (mode === 'face_to_face' && !venue) throw badRequest('venue_required', VENUE_REQUIRED);
+
     const capacity = input.capacity ?? slot.capacity;
-    if (capacity > slot.capacity) {
-      // More seats than the slot has now: only up to the tutor's level limit. (Keeping or lowering
+    if (capacity > slot.capacity || modeChanged) {
+      // More seats, or a new class type: only up to the tutor's limit for it. (Keeping or lowering
       // an existing number is always fine, even if the limits were changed since.)
-      const limit = await getSeatLimit(deps, tutorId, session);
-      if (capacity > limit.maxSeatsPerSlot) throw seatLimitError(limit);
+      assertSeatsAllowed(await getSeatLimit(deps, tutorId, session), mode, capacity);
     }
     if (capacity < slot.bookedCount) {
       throw conflict('capacity_below_booked', `${slot.bookedCount} seats are already booked; capacity can’t go below that.`, {
@@ -195,13 +218,15 @@ export async function updateSlot(
       });
     }
 
-    const set: Record<string, unknown> = { ...range, capacity };
+    const set: Record<string, unknown> = { ...range, capacity, mode };
     const unset: Record<string, 1> = {};
     if (input.topic === null || input.topic === '') unset['topic'] = 1;
     else if (input.topic !== undefined) set['topic'] = input.topic;
+    if (venue) set['venue'] = venue;
+    else unset['venue'] = 1;
 
     const result = await Slot.findOneAndUpdate(
-      { _id: slot._id, status: 'scheduled', bookedCount: moving ? 0 : { $lte: capacity } },
+      { _id: slot._id, status: 'scheduled', bookedCount: moving || modeChanged ? 0 : { $lte: capacity } },
       { $set: set, ...(Object.keys(unset).length ? { $unset: unset } : {}) },
       { session, returnDocument: 'after' },
     ).lean();

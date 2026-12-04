@@ -18,6 +18,7 @@ describe('loadConfig', () => {
       { fromLevel: 5, maxSeats: 10 },
       { fromLevel: 7, maxSeats: 20 },
     ]);
+    expect(config.business.videoCallMaxPeople).toBe(10);
   });
 
   it('reads seats per slot by level, and refuses tiers that make no sense', () => {
@@ -32,6 +33,8 @@ describe('loadConfig', () => {
     expect(() => testConfig({ SLOT_SEATS_BY_LEVEL: '1:2,3:2,3:5' })).toThrow(/levels must rise/);
     expect(() => testConfig({ SLOT_SEATS_BY_LEVEL: '1:0' })).toThrow(/seats must be 1 to 50/);
     expect(() => testConfig({ SLOT_SEATS_BY_LEVEL: '1:2,5:51' })).toThrow(/seats must be 1 to 50/);
+    expect(testConfig({ VIDEO_CALL_MAX_PEOPLE: '6' }).business.videoCallMaxPeople).toBe(6);
+    expect(() => testConfig({ VIDEO_CALL_MAX_PEOPLE: '1' })).toThrow(/VIDEO_CALL_MAX_PEOPLE/);
   });
 
   it('rejects a missing MongoDB URI and a short JWT secret, listing both', () => {
