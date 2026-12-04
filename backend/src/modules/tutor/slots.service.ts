@@ -236,29 +236,6 @@ export async function updateSlot(
   return toSlotView(updated);
 }
 
-/**
- * Cancels a slot nobody has booked. (Phase 4 extends this: cancelling a booked slot refunds every
- * learner's Honey and voucher.)
- */
-export async function cancelSlot(
-  deps: Deps,
-  tutorId: string,
-  slotId: Types.ObjectId,
-  input: z.infer<typeof cancelSlotSchema>,
-): Promise<SlotView> {
-  const slot = await Slot.findOneAndUpdate(
-    { _id: slotId, tutor: tutorId, status: 'scheduled', bookedCount: 0 },
-    { $set: { status: 'cancelled', cancelledAt: deps.now(), ...(input.reason ? { cancelReason: input.reason } : {}) } },
-    { returnDocument: 'after' },
-  ).lean();
-  if (slot) return toSlotView(slot);
-
-  const existing = await Slot.findOne({ _id: slotId, tutor: tutorId }).lean();
-  if (!existing) throw notFound('Slot not found.');
-  if (existing.status !== 'scheduled') throw conflict('slot_not_cancellable', `This slot is already ${existing.status}.`);
-  throw conflict('slot_has_bookings', 'Learners have booked this slot, so it can’t be cancelled yet.');
-}
-
 export const ownSlotsSchema = pageSchema.extend({ when: z.enum(['upcoming', 'past']).default('upcoming') });
 
 export interface OwnSlotView extends SlotView {

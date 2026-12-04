@@ -3,8 +3,9 @@ import type { Routes } from '../../http/routes.js';
 import { authOf, idParam, parse } from '../../http/validate.js';
 import { applyTutorSchema, submitTutorApplication, tutorProfileSchema, updateTutorProfile } from './applications.service.js';
 import { createSession, createSessionSchema, listOwnSessions, updateSession, updateSessionSchema } from './sessions.service.js';
+import { toSlotView } from '../catalog/presenter.js';
+import { cancelSlotWithRefunds } from '../bookings/bookings.service.js';
 import {
-  cancelSlot,
   cancelSlotSchema,
   createSlots,
   createSlotsSchema,
@@ -19,7 +20,6 @@ import { RULES } from './rules.js';
 /**
  * Tutor tools (public listener). Everything under /tutor needs the tutor role and only ever
  * touches the caller's own sessions and slots: another tutor's IDs answer 404.
- * Still to come: /tutor/summary (Phase 3), slot bookings and decline (Phase 4).
  */
 export function registerTutorRoutes(deps: Deps, routes: Routes): void {
   const tutorOnly = { access: 'roles', roles: ['tutor'] } as const;
@@ -72,6 +72,13 @@ export function registerTutorRoutes(deps: Deps, routes: Routes): void {
 
   routes.add({ method: 'post', path: '/tutor/slots/:id/cancel', ...tutorOnly }, async (req, res) => {
     const input = parse(cancelSlotSchema, req.body ?? {});
-    res.json({ slot: await cancelSlot(deps, authOf(req).userId, idParam(req), input) });
+    // Everyone booked gets their Honey and voucher back, and is told.
+    const { slot, refunded } = await cancelSlotWithRefunds(deps, {
+      slotId: idParam(req),
+      tutorId: authOf(req).userId,
+      by: 'tutor',
+      reason: input.reason,
+    });
+    res.json({ slot: toSlotView(slot), refunded });
   });
 }

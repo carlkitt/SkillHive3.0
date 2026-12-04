@@ -29,14 +29,15 @@ export interface TestUserOptions {
 
 /** Inserts an account directly (as an approved sign-up or create-admin would). */
 export async function createTestUser(deps: Deps, options: TestUserOptions = {}) {
-  counter += 1;
+  // Taken before any await, so users created in parallel get different numbers.
+  const n = ++counter;
   const password = options.password ?? DEFAULT_PASSWORD;
   const [user] = await User.create([
     {
-      username: options.username ?? `bee${counter}`,
+      username: options.username ?? `bee${n}`,
       passwordHash: await hashPassword(password, deps.config.auth.bcryptRounds),
-      fullName: options.fullName ?? `Test Bee ${counter}`,
-      studentId: options.studentId ?? `2024${String(counter).padStart(5, '0')}`,
+      fullName: options.fullName ?? `Test Bee ${n}`,
+      studentId: options.studentId ?? `2024${String(n).padStart(5, '0')}`,
       roles: options.roles ?? ['learner'],
       status: options.status ?? 'active',
       mustChangePassword: options.mustChangePassword ?? false,

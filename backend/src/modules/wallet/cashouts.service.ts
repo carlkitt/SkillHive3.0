@@ -8,6 +8,7 @@ import { Cashout, type CashoutDoc, type CashoutStatus } from '../../models/casho
 import { User } from '../../models/user.js';
 import { recordAudit } from '../audit/audit.service.js';
 import { verifyPassword } from '../auth/passwords.js';
+import { incomingHoney } from '../bookings/bookings.service.js';
 import { cashoutCentavos, localDate, payoutDateFor } from './money.js';
 import { getWallet, holdForCashout, releaseHold, type WalletState } from './wallet.service.js';
 
@@ -290,8 +291,8 @@ export async function tutorSummary(deps: Deps, tutorId: string) {
   const cashoutRules = rules(deps);
   return {
     wallet,
-    // Honey learners paid for upcoming sessions, held until each one is completed (Phase 4).
-    incomingHoney: 0,
+    // Honey learners paid for upcoming sessions, held until each one is completed.
+    incomingHoney: await incomingHoney(tutorId),
     nextPayout: next
       ? {
           date: next.payoutDate,

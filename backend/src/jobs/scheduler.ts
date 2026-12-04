@@ -1,4 +1,5 @@
 import type { Deps } from '../deps.js';
+import { autoCloseSlots, sendReminders } from '../modules/bookings/bookings.service.js';
 import { localDate, localParts } from '../modules/wallet/money.js';
 import { reconcileTopups } from '../modules/wallet/topups.service.js';
 import { auditLedger } from '../modules/wallet/wallet.service.js';
@@ -34,6 +35,22 @@ export const JOBS: Job[] = [
     async run(deps) {
       const result = await reconcileTopups(deps);
       if (result.checked || result.expired || result.errors) deps.logger.info(result, 'top-up reconcile');
+    },
+  },
+  {
+    name: 'slot-auto-close',
+    due: every(5 * MINUTE),
+    async run(deps) {
+      const result = await autoCloseSlots(deps);
+      if (result.cancelled || result.completed) deps.logger.info(result, 'slots closed automatically');
+    },
+  },
+  {
+    name: 'slot-reminders',
+    due: every(MINUTE),
+    async run(deps) {
+      const sent = await sendReminders(deps);
+      if (sent) deps.logger.info({ sent }, 'slot reminders sent');
     },
   },
   {

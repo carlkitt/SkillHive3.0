@@ -235,8 +235,8 @@ describe('changing and cancelling slots', () => {
     const grow = await as(maria).patch(`/tutor/slots/${id}`, { capacity: 5 });
     expect(grow.body).toMatchObject({ slot: { capacity: 5, seatsLeft: 3 } });
 
-    expect(errorCode(await as(maria).post(`/tutor/slots/${id}/cancel`))).toBe('slot_has_bookings');
     expect((await as(jorge).patch(`/tutor/slots/${id}`, { capacity: 9 })).status).toBe(404);
+    // Cancelling a booked slot refunds everyone: see bookings.test.ts.
   });
 
   it('cancelling frees the time', async () => {

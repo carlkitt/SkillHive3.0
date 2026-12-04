@@ -13,6 +13,7 @@ import { MAX_IMAGE_BYTES } from './http/upload.js';
 import { AppError } from './lib/errors.js';
 import type { Logger } from './lib/logger.js';
 import { registerAuthRoutes } from './modules/auth/auth.routes.js';
+import { registerBookingRoutes } from './modules/bookings/bookings.routes.js';
 import { registerCatalogRoutes } from './modules/catalog/catalog.routes.js';
 import { registerFileRoutes } from './modules/files/files.routes.js';
 import { registerRegistrationRoutes } from './modules/registrations/registrations.routes.js';
@@ -66,6 +67,7 @@ export function createApp({ deps, audience }: AppOptions): express.Express {
     registerCatalogRoutes(deps, routes);
     registerTutorRoutes(deps, routes);
     registerWalletRoutes(deps, routes, limits);
+    registerBookingRoutes(deps, routes);
   }
 
   app.use('/api/v1', limits.api, routes.router);
