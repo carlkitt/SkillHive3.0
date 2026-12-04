@@ -121,8 +121,8 @@ async function uniqueReferralCode(session: ClientSession): Promise<string> {
 
 /**
  * Turns a pending sign-up into an account, inside the caller's transaction (bulk approval in
- * Phase 7 runs several in one). Approved sign-ups become learners; `wantsToTutor` stays on the
- * registration and becomes a tutor application in Phase 2.
+ * Phase 7 runs several in one). Every account can learn; a Forager Bee sign-up (`wantsToTutor`)
+ * is a tutor from the start, as in v1: the admin saw that choice while reviewing.
  */
 export async function approveInSession(
   deps: Deps,
@@ -141,6 +141,7 @@ export async function approveInSession(
     ? await User.findOne({ 'referral.code': reg.referralCode }).select({ _id: 1 }).session(session).lean()
     : null;
 
+  const now = deps.now();
   let userId: Types.ObjectId;
   try {
     const [user] = await User.create(
@@ -154,7 +155,8 @@ export async function approveInSession(
           college: reg.college,
           course: reg.course,
           yearLevel: reg.yearLevel,
-          roles: ['learner'],
+          roles: reg.wantsToTutor ? ['learner', 'tutor'] : ['learner'],
+          ...(reg.wantsToTutor ? { tutorProfile: { approvedAt: now } } : {}),
           referral: { code: await uniqueReferralCode(session), referredBy: referrer?._id },
           registration: reg._id,
         },
@@ -169,7 +171,6 @@ export async function approveInSession(
     throw err;
   }
 
-  const now = deps.now();
   reg.status = 'approved';
   reg.review = { by: new Types.ObjectId(review.adminId), at: now, note: review.note };
   reg.user = userId;
@@ -196,7 +197,7 @@ export async function approveInSession(
       actorRoles: ['admin'],
       action: 'registration.approved',
       target: { kind: 'registration', id: reg._id },
-      details: { userId: String(userId), username: reg.username, bestScore: reg.bestScore },
+      details: { userId: String(userId), username: reg.username, bestScore: reg.bestScore, tutor: reg.wantsToTutor },
       ...review.meta,
     },
     session,

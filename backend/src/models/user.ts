@@ -53,6 +53,24 @@ const userSchema = new Schema(
         number: { type: String, trim: true },
         name: { type: String, trim: true },
       },
+      // Bumped inside every slot change: two transactions changing one tutor's schedule at
+      // once conflict, so the overlap check can't be raced (see modules/tutor/slots.service.ts).
+      scheduleVersion: wholeNumber(0),
+    },
+
+    // "Apply as tutor" from an existing learner, reviewed in the admin app.
+    tutorApplication: {
+      status: { type: String, enum: ['pending', 'approved', 'rejected'] },
+      headline: { type: String, trim: true, maxlength: 120 },
+      skills: { type: [String], default: undefined },
+      categories: { type: [{ type: Schema.Types.ObjectId, ref: 'Category' }], default: undefined },
+      about: { type: String, trim: true, maxlength: 1000 },
+      submittedAt: { type: Date },
+      review: {
+        by: { type: Schema.Types.ObjectId, ref: 'User' },
+        at: { type: Date },
+        note: { type: String, trim: true, maxlength: 1000 },
+      },
     },
 
     referral: {
@@ -74,6 +92,7 @@ userSchema.index({ studentId: 1 }, { unique: true, partialFilterExpression: { st
 userSchema.index({ 'referral.code': 1 }, { unique: true, partialFilterExpression: { 'referral.code': { $type: 'string' } } });
 userSchema.index({ fullName: 1 });
 userSchema.index({ roles: 1, status: 1 });
+userSchema.index({ 'tutorApplication.status': 1, 'tutorApplication.submittedAt': 1 });
 
 export type UserDoc = InferSchemaType<typeof userSchema> & { _id: Types.ObjectId };
 export const User = model('User', userSchema);

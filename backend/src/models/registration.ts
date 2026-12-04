@@ -22,8 +22,7 @@ const registrationSchema = new Schema(
     yearLevel: { type: Number, min: 1, max: 6 },
     college: { type: String, trim: true },
     email: { type: String, trim: true, lowercase: true },
-    // "Forager Bee" sign-ups: approval makes a learner account; the tutor application flow
-    // (Phase 2) picks this up so they don't have to apply twice.
+    // "Forager Bee" sign-ups are tutors from approval on; "Apprentice Bee" sign-ups are learners.
     wantsToTutor: { type: Boolean, default: false },
     username: { type: String, required: true, lowercase: true, trim: true },
     passwordHash: { type: String, required: true, select: false },

@@ -1,6 +1,7 @@
 import cors from 'cors';
 import express, { type ErrorRequestHandler, type RequestHandler } from 'express';
 import helmet from 'helmet';
+import mongoose from 'mongoose';
 import multer from 'multer';
 import { pinoHttp } from 'pino-http';
 import { ZodError } from 'zod';
@@ -12,8 +13,10 @@ import { MAX_IMAGE_BYTES } from './http/upload.js';
 import { AppError } from './lib/errors.js';
 import type { Logger } from './lib/logger.js';
 import { registerAuthRoutes } from './modules/auth/auth.routes.js';
+import { registerCatalogRoutes } from './modules/catalog/catalog.routes.js';
 import { registerFileRoutes } from './modules/files/files.routes.js';
 import { registerRegistrationRoutes } from './modules/registrations/registrations.routes.js';
+import { registerTutorRoutes } from './modules/tutor/tutor.routes.js';
 import { registerUserRoutes } from './modules/users/users.routes.js';
 import { APP_VERSION } from './version.js';
 
@@ -52,9 +55,13 @@ export function createApp({ deps, audience }: AppOptions): express.Express {
   const routes = new Routes('/api/v1', registry, createAuthGuards(deps, audience));
 
   registerAuthRoutes(deps, routes, audience, limits);
-  if (audience === 'app') registerRegistrationRoutes(deps, routes, limits);
   registerUserRoutes(deps, routes, audience);
   registerFileRoutes(deps, routes, audience);
+  if (audience === 'app') {
+    registerRegistrationRoutes(deps, routes, limits);
+    registerCatalogRoutes(deps, routes);
+    registerTutorRoutes(deps, routes);
+  }
 
   app.use('/api/v1', limits.api, routes.router);
 
@@ -96,6 +103,10 @@ function errorHandler(logger: Logger): ErrorRequestHandler {
       } else {
         res.status(400).json({ error: { code: 'invalid_upload', message: 'The upload was not in the expected form.' } });
       }
+      return;
+    }
+    if (err instanceof mongoose.Error.CastError) {
+      res.status(400).json({ error: { code: 'invalid_value', message: `${err.path} is not valid.` } });
       return;
     }
     if (isBodyParseError(err)) {

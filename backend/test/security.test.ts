@@ -48,7 +48,15 @@ describe('route table', () => {
         .filter((r) => r.access === 'public')
         .map((r) => `${r.method.toUpperCase()} ${r.fullPath}`)
         .sort();
+    // Auth, plus read-only browsing for guests (catalog). Nothing that changes data apart from auth.
     expect(publicRoutes(t.app)).toEqual([
+      'GET /api/v1/categories',
+      'GET /api/v1/categories/:id/sessions',
+      'GET /api/v1/featured-tutors',
+      'GET /api/v1/search',
+      'GET /api/v1/sessions/:id',
+      'GET /api/v1/sessions/:id/slots',
+      'GET /api/v1/tutors/:id',
       'POST /api/v1/auth/login',
       'POST /api/v1/auth/logout',
       'POST /api/v1/auth/refresh',

@@ -6,7 +6,7 @@ import { User } from '../models/user.js';
 import { verifyAccessToken } from '../modules/auth/tokens.js';
 
 export interface GuardOptions {
-  roles?: Role[];
+  roles?: readonly Role[];
   allowPasswordChangeRequired: boolean;
 }
 

@@ -152,12 +152,14 @@ describe('status check and login before review', () => {
 });
 
 describe('admin review', () => {
-  it('approval creates a learner account that can log in with the sign-up password', async () => {
+  it('approval creates an account that can log in with the sign-up password; a Forager Bee is a tutor', async () => {
     const reg = await Registration.findOne({ username: 'maria.clara' }).lean();
     const { userId } = await approveRegistration(t.deps, String(reg!._id), review());
 
     const user = await User.findById(userId).lean();
-    expect(user).toMatchObject({ username: 'maria.clara', studentId: '202400008', roles: ['learner'], status: 'active' });
+    // Maria signed up as a Forager Bee (wantsToTutor), so she can teach from the start.
+    expect(user).toMatchObject({ username: 'maria.clara', studentId: '202400008', roles: ['learner', 'tutor'], status: 'active' });
+    expect(user?.tutorProfile?.approvedAt).toBeInstanceOf(Date);
     expect(user?.referral?.code).toMatch(/^[A-Z2-9]{8}$/);
 
     const body = await loginAs(t.app, 'maria.clara', 'honeybee123');
@@ -183,6 +185,7 @@ describe('admin review', () => {
     const { userId } = await approveRegistration(t.deps, (res.body as { registration: { id: string } }).registration.id, review());
     const pepe = await User.findById(userId).lean();
     expect(String(pepe?.referral?.referredBy)).toBe(String(maria!._id));
+    expect(pepe?.roles).toEqual(['learner']); // an Apprentice Bee sign-up
   });
 
   it('rejection needs a note, which the applicant sees; they may then sign up again', async () => {

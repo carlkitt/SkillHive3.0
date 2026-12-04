@@ -9,7 +9,7 @@ export interface RouteSpec {
   path: string;
   /** public: anyone · user: any signed-in user · roles: signed-in with one of `roles`. */
   access: 'public' | 'user' | 'roles';
-  roles?: Role[];
+  roles?: readonly Role[];
   /** Lets an account flagged "must change password" through (only change-password and /me). */
   allowPasswordChangeRequired?: boolean;
 }

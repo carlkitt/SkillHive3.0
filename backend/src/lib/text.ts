@@ -9,6 +9,25 @@ export function normalizeName(value: string): string {
     .trim();
 }
 
+/**
+ * For search: like normalizeName, but keeps "+" and "#" so "C++" and "C#" stay searchable.
+ * "Programación en C++!" → "programacion en c++".
+ */
+export function normalizeSearchText(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}+# ]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** The words of a search query (at most 6), normalised; every one must match. */
+export function searchTokens(query: string): string[] {
+  return [...new Set(normalizeSearchText(query).split(' ').filter(Boolean))].slice(0, 6);
+}
+
 export function nameTokens(value: string): string[] {
   return [...new Set(normalizeName(value).split(' ').filter((t) => t.length > 1))];
 }

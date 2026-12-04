@@ -8,7 +8,7 @@ import type { UserDoc } from '../../models/user.js';
  * field on the model (or a stray password hash) is never sent unless it is added here.
  */
 
-type UserSource = Omit<UserDoc, 'passwordHash'> & {
+export type UserSource = Omit<UserDoc, 'passwordHash'> & {
   _id: Types.ObjectId;
   createdAt?: Date | null;
 };
@@ -20,6 +20,18 @@ export function avatarUrl(stored: string | null | undefined): string | null {
   return stored ? `/api/v1/files/${stored}` : null;
 }
 
+/** Forager Bees teach, Apprentice Bees learn (the SkillHive identity). */
+export type BeeType = 'forager' | 'apprentice';
+
+export interface TutorStats {
+  headline?: string;
+  skills: string[];
+  categoryIds: string[];
+  ratingAvg?: number;
+  ratingCount: number;
+  sessionsDone: number;
+}
+
 export interface PublicUser {
   id: string;
   username: string;
@@ -27,23 +39,25 @@ export interface PublicUser {
   initials: string;
   avatarUrl: string | null;
   roles: Role[];
+  beeType: BeeType;
   level: number;
   college?: string;
   course?: string;
   yearLevel?: number;
   bio?: string;
-  tutor?: {
-    headline?: string;
-    skills: string[];
-    ratingAvg?: number;
-    ratingCount: number;
-    sessionsDone: number;
-  };
+  tutor?: TutorStats;
 }
 
-/** What other users may see: no student ID, email, wallet, points or GCash details. */
-export function toPublicUser(user: UserSource): PublicUser {
+/** The fields toPublicUser reads, so callers can load just these. */
+export type PublicUserSource = Pick<
+  UserSource,
+  '_id' | 'username' | 'fullName' | 'avatarPath' | 'roles' | 'level' | 'college' | 'course' | 'yearLevel' | 'bio' | 'tutorProfile'
+>;
+
+/** What other users (and guests browsing tutors) may see: no student ID, email, wallet, points or GCash details. */
+export function toPublicUser(user: PublicUserSource): PublicUser {
   const roles = user.roles.filter((r) => r === 'learner' || r === 'tutor');
+  const isTutor = roles.includes('tutor');
   const tp = user.tutorProfile;
   return {
     id: String(user._id),
@@ -52,15 +66,17 @@ export function toPublicUser(user: UserSource): PublicUser {
     initials: initialsOf(user.fullName),
     avatarUrl: avatarUrl(user.avatarPath),
     roles,
+    beeType: isTutor ? 'forager' : 'apprentice',
     level: user.level,
     college: opt(user.college),
     course: opt(user.course),
     yearLevel: opt(user.yearLevel),
     bio: opt(user.bio),
-    tutor: roles.includes('tutor')
+    tutor: isTutor
       ? {
           headline: opt(tp?.headline),
           skills: tp?.skills ?? [],
+          categoryIds: (tp?.categories ?? []).map(String),
           ratingAvg: opt(tp?.ratingAvg),
           ratingCount: tp?.ratingCount ?? 0,
           sessionsDone: tp?.sessionsDone ?? 0,
@@ -79,7 +95,8 @@ export interface SelfUser extends Omit<PublicUser, 'roles' | 'tutor'> {
   points: number;
   xp: number;
   referralCode?: string;
-  tutor?: PublicUser['tutor'] & { gcash?: { number?: string; name?: string } };
+  tutor?: TutorStats & { gcash?: { number?: string; name?: string } };
+  tutorApplication?: { status: string; submittedAt?: string; reviewedAt?: string; note?: string };
   createdAt?: string;
 }
 
@@ -87,6 +104,7 @@ export interface SelfUser extends Omit<PublicUser, 'roles' | 'tutor'> {
 export function toSelfUser(user: UserSource): SelfUser {
   const base = toPublicUser(user);
   const gcash = user.tutorProfile?.gcash;
+  const app = user.tutorApplication;
   return {
     ...base,
     roles: user.roles,
@@ -104,6 +122,15 @@ export function toSelfUser(user: UserSource): SelfUser {
     referralCode: opt(user.referral?.code),
     tutor: base.tutor
       ? { ...base.tutor, gcash: gcash?.number ? { number: gcash.number, name: opt(gcash.name) } : undefined }
+      : undefined,
+    tutorApplication: app?.status
+      ? {
+          status: app.status,
+          submittedAt: app.submittedAt?.toISOString(),
+          reviewedAt: app.review?.at?.toISOString(),
+          // The reviewer's note is shown on a rejection, so the learner knows what to improve.
+          note: app.status === 'rejected' ? opt(app.review?.note) : undefined,
+        }
       : undefined,
     createdAt: user.createdAt?.toISOString(),
   };

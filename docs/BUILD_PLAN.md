@@ -133,7 +133,7 @@ API, and only the API holds keys.
 
 | Collection | Key fields | Key indexes / rules |
 | --- | --- | --- |
-| `users` | studentId, username, passwordHash, name, email, college, course, year, roles[learner, tutor, admin], beeType, status, avatarPath, equipped{border,badge}, wallet{balance, cashable, cashoutHeld}, points, xp, level, tutorProfile{bio, skills, categories, ratingAvg, ratingCount, sessionsDone, gcash{number,name}}, referral{code, referredBy}, tokenVersion | unique username, studentId, referral.code; balances `min: 0` |
+| `users` | studentId, username, passwordHash, name, email, college, course, year, roles[learner, tutor, admin], beeType, status, avatarPath, equipped{border,badge}, wallet{balance, cashable, cashoutHeld}, points, xp, level, tutorProfile{headline, skills, categories, ratingAvg, ratingCount, sessionsDone, gcash{number,name}, scheduleVersion}, tutorApplication{status, headline, skills, categories, about, review}, referral{code, referredBy}, tokenVersion (beeType is derived: tutor role = Forager Bee) | unique username, studentId, referral.code; balances `min: 0` |
 | `registrations` | form fields, passwordHash, idPhotoPath, rosterMatches[{rosterId, score, reasons}], bestScore, status, reviewNote, batch | status + createdAt |
 | `rosterStudents` | studentId, name, course, year, college, active | unique studentId; text on name |
 | `reconciliationLogs` | registration, roster entry, action, score, admin | |
@@ -141,7 +141,7 @@ API, and only the API holds keys.
 | `auditLogs` | admin, action, target, before/after, ip | createdAt |
 | `categories` | name, icon, color, sortOrder, active | |
 | `featuredTutors` | category, tutor, sortOrder | auto-pick (rating × sessions) when none set |
-| `sessions` | tutor, category, title, description, skills[], priceHoney, ratingAvg, ratingCount, completedCount, active | text index on title/description/skills |
+| `sessions` | tutor, category, title, description, skills[], priceHoney, ratingAvg, ratingCount, completedCount, active, searchText | searchText = normalised title + skills + description + tutor name, matched by word parts ("calc" finds "Calculus"; a text index only matches whole words) |
 | `slots` | session, tutor, startsAt, endsAt, topic, capacity, bookedCount, status(scheduled/live/completed/cancelled), roomName, liveStartedAt, endedAt, reminderSentAt | tutor + startsAt (overlap check); `bookedCount ≤ capacity` enforced in the update filter |
 | `bookings` | learner, slot, session, tutor, status(confirmed/completed/declined/cancelled), priceHoney, discountHoney, paidHoney, voucher{item, code}, escrow(held/released/refunded) | unique (slot, learner) for active bookings |
 | `payments` | user, reference `TU-YYYYMMDD-XXXX`, pesoCentavos, honey, status(awaiting_gcash/honey_added/failed/expired), paymongo{intentId, paymentId}, checkoutUrl, expiresAt | unique reference, unique paymongo.intentId |
@@ -207,8 +207,8 @@ top-up margin), so reports can reconcile pesos received against Honey issued.
 | --- | --- |
 | auth | `POST /auth/register` (multipart, optional ID photo) · `POST /auth/registration-status` (username + student ID in the body, so IDs stay out of URLs and logs) · `POST /auth/login` · `POST /auth/refresh` · `POST /auth/logout` · `POST /auth/change-password` |
 | me | `GET/PATCH /me` · `POST /me/avatar` · `POST /me/apply-tutor` · `GET /users/lookup?q=` (add friend by ID, username or name; public fields only) |
-| catalog | `GET /categories` · `GET /categories/:id/sessions` · `GET /featured-tutors` · `GET /search?q=` · `GET /sessions/:id` · `GET /sessions/:id/slots` · `GET /sessions/:id/reviews` · `GET /tutors/:id` |
-| tutor | `GET /tutor/summary` (cashable, incoming, next payout) · `POST/PATCH /tutor/sessions` · `POST /tutor/sessions/:id/slots` (overlap check) · `PATCH /tutor/slots/:id` · `POST /tutor/slots/:id/cancel` · `GET /tutor/slots/:id/bookings` · `POST /tutor/bookings/:id/decline` |
+| catalog | `GET /categories` · `GET /categories/:id/sessions` · `GET /featured-tutors` · `GET /search?q=` · `GET /sessions/:id` · `GET /sessions/:id/slots` · `GET /sessions/:id/reviews` · `GET /tutors/:id` (all public, for guest browsing) |
+| tutor | `GET /tutor/summary` (cashable, incoming, next payout) · `GET/POST /tutor/sessions` · `PATCH /tutor/sessions/:id` · `POST /tutor/sessions/:id/slots` (overlap check) · `GET /tutor/slots?when=upcoming\|past` · `PATCH /tutor/slots/:id` · `POST /tutor/slots/:id/cancel` · `PATCH /tutor/profile` · `GET /tutor/slots/:id/bookings` · `POST /tutor/bookings/:id/decline` |
 | bookings | `POST /bookings` · `GET /bookings?when=upcoming\|past` · `POST /bookings/:id/cancel` · `POST /bookings/:id/review` · `POST /reviews/:id/helpful` |
 | cart | `GET /cart` · `POST /cart/items` · `PATCH/DELETE /cart/items/:id` · `POST /cart/checkout` (all-or-nothing; failures listed per item) |
 | wallet | `GET /wallet` · `GET /wallet/transactions` · `POST /wallet/topups` · `GET /wallet/topups/:ref` (re-checks PayMongo if still awaiting) |
@@ -292,17 +292,26 @@ Phases 9 and 10 can overlap once Phase 7's API is stable.
 | --- | --- |
 | 0. Set-up | Done Dec 4, 2026: backend check green (13 tests, incl. transactions on a real replica set); both apps analyze clean, tests pass, build and launch on Windows. Android licences still to accept. |
 | 1. Backend foundation | Done Dec 4, 2026: backend check green (85 tests in 11 files, one shared in-memory replica set). All four exit checks have tests. Also run for real: both listeners, sign-up, pending login, `create-admin` → forced password change, sockets refused without a token, no secrets in the server log. Details below. |
+| 2. Catalog and tutor tools | Done Dec 4, 2026: backend check green (124 tests in 14 files). Exit checks covered: overlap rejected (within a request, against existing slots, across sessions, and under 5 simultaneous requests); search finds by title, part of a word, skill and tutor, and needs every word to match. Details below. |
 
 Phase 1 notes, for later phases:
 
 - **Both listeners already run** (public 4000, admin 4001). Login, refresh, logout, change password, `/me` and avatars are on both. Sign-up and user lookup are public-listener only. ID photos (`/files/ids`) are admin-listener only. Phase 7 adds the admin routes.
 - **Accounts with only the admin role can't sign in on the public listener.** Their password is never checked there, so the internet-facing API can't be used to guess admin passwords. A student who is also an admin can use both apps.
 - **Registration review** (`approveInSession`, `approveRegistration`, `rejectRegistration`) is built and tested as service functions; Phase 7 puts routes on them. Bulk approval runs `approveInSession` for several sign-ups in one transaction.
-- **Approval gives the learner role.** A "Forager Bee" sign-up keeps `wantsToTutor` on the registration, and Phase 2 turns it into a tutor application.
+- ~~Approval gives the learner role only.~~ Changed in Phase 2: an approved Forager Bee sign-up is a tutor at once (see the Phase 2 notes).
 - **Refresh tokens work exactly once.** Two refreshes with the same token, even at the same moment, end that login (theft detection). The Phase 10 API client must run one refresh at a time and queue other requests behind it.
 - **Roster score is a faithful v1 port:** one typo in the name gives name similarity 76, not ~95. Strong matches still need the student ID (no-ID cap 50).
 - **Uploads:** every image is decoded and re-encoded to WebP under a random name, which strips EXIF (GPS). Max 5 MB; JPEG, PNG and WebP accepted. Files are served only through access-checked routes.
 - **Socket.IO:** a token is checked on connect; each socket joins `user:<id>`, plus `admins` on the admin listener. `deps.realtime` sends events and drops a user's sockets on password change.
+
+Phase 2 notes, for later phases:
+
+- **Forager Bee sign-ups are tutors on approval** (roles learner + tutor), as in v1 and the proposal's sign-up step 2; the admin sees the choice while reviewing. Existing learners use `POST /me/apply-tutor`. Approve and reject are service functions; Phase 7 adds the admin routes. `beeType` is derived from the tutor role.
+- **Browsing is public** (guest browse). A session shows only while it is active, its category is active and its tutor is an active tutor. Each list shows a session's next slot that still has a seat. Avatars still need sign-in, so guests see initials.
+- **Overlap:** a tutor's open slots (scheduled or live) never overlap, across all their sessions; slots that only touch end to start are fine. Every slot change bumps `tutorProfile.scheduleVersion` inside the transaction, so simultaneous requests conflict and are retried. Tested: 5 simultaneous requests → exactly 1 slot. With the lock removed, all 5 got through.
+- **Slot rules:** start in the future and at most 90 days ahead; 15 min to 4 h long; capacity 1–50; times rounded to the minute. A booked slot can't be moved, and its capacity can't drop below the seats taken. Both rules are repeated in the update filter, so Phase 4 bookings can't race them.
+- **Still to come:** `/tutor/summary` needs the wallet (Phase 3). Cancelling a booked slot (with refunds), `/tutor/slots/:id/bookings` and `/tutor/bookings/:id/decline` need bookings (Phase 4). `/sessions/:id/reviews` needs reviews (Phase 5). An admin edit to a tutor's name must call `refreshTutorSearchText` (Phase 7).
 
 ---
 

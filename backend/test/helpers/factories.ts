@@ -4,6 +4,7 @@ import request from 'supertest';
 import { expect } from 'vitest';
 import type { Deps } from '../../src/deps.js';
 import { nameTokens } from '../../src/lib/text.js';
+import { Category } from '../../src/models/category.js';
 import type { Role } from '../../src/models/common.js';
 import { RosterStudent } from '../../src/models/roster-student.js';
 import { User } from '../../src/models/user.js';
@@ -22,6 +23,8 @@ export interface TestUserOptions {
   status?: 'active' | 'deactivated';
   mustChangePassword?: boolean;
   email?: string;
+  /** Extra fields stored as-is, e.g. { tutorProfile: { ratingAvg: 4.8 } }. */
+  extra?: Record<string, unknown>;
 }
 
 /** Inserts an account directly (as an approved sign-up or create-admin would). */
@@ -41,6 +44,7 @@ export async function createTestUser(deps: Deps, options: TestUserOptions = {}) 
       college: 'CCS',
       course: 'BSIT',
       yearLevel: 2,
+      ...options.extra,
     },
   ]);
   return { user: user!, id: String(user!._id), username: user!.username, password };
@@ -78,4 +82,28 @@ export async function testImage(format: 'png' | 'jpeg' = 'png', withExif = false
 /** Shape of every error response. */
 export interface ErrorBody {
   error: { code: string; message: string; details?: unknown };
+}
+
+/** A tutor (Forager Bee): learner + tutor roles. */
+export function createTestTutor(deps: Deps, options: TestUserOptions = {}) {
+  return createTestUser(deps, { roles: ['learner', 'tutor'], ...options });
+}
+
+let categoryCounter = 0;
+
+export async function createTestCategory(overrides: { name?: string; slug?: string; active?: boolean; sortOrder?: number } = {}) {
+  categoryCounter += 1;
+  const name = overrides.name ?? `Category ${categoryCounter}`;
+  const [category] = await Category.create([
+    { name, slug: overrides.slug ?? name.toLowerCase().replace(/[^a-z0-9]+/g, '-'), sortOrder: categoryCounter, ...overrides },
+  ]);
+  return category!;
+}
+
+/** A time `days` days after `now`, at hour:minute UTC; always in the future for days >= 1. */
+export function daysFromNow(now: Date, days: number, hour: number, minute = 0): Date {
+  const d = new Date(now);
+  d.setUTCDate(d.getUTCDate() + days);
+  d.setUTCHours(hour, minute, 0, 0);
+  return d;
 }
