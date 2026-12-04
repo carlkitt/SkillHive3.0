@@ -16,7 +16,8 @@
     "test": "node scripts/vitest.mjs run",
     "test:watch": "node scripts/vitest.mjs",
     "check": "npm run typecheck && npm run lint && npm run test",
-    "create-admin": "tsx src/scripts/create-admin.ts"
+    "create-admin": "tsx src/scripts/create-admin.ts",
+    "paymongo:webhook": "tsx src/scripts/paymongo-webhook.ts"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",

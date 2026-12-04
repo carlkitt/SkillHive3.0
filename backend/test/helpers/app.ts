@@ -46,11 +46,12 @@ export interface TestHarness {
 export async function setupTestApp(
   envOverrides: Record<string, string> = {},
   databaseUri: string = testDatabaseUri(),
+  depsOverrides: Partial<Deps> = {},
 ): Promise<TestHarness> {
   const uploadsDir = await mkdtemp(path.join(tmpdir(), 'skillhive-uploads-'));
   const config = testConfig({ UPLOADS_DIR: uploadsDir, ...envOverrides });
   const clock = new TestClock();
-  const deps = createDeps(config, createLogger(config), { now: clock.now });
+  const deps = createDeps(config, createLogger(config), { now: clock.now, ...depsOverrides });
 
   await connectDatabase(databaseUri);
   await initModels();

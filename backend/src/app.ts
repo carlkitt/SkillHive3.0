@@ -18,6 +18,8 @@ import { registerFileRoutes } from './modules/files/files.routes.js';
 import { registerRegistrationRoutes } from './modules/registrations/registrations.routes.js';
 import { registerTutorRoutes } from './modules/tutor/tutor.routes.js';
 import { registerUserRoutes } from './modules/users/users.routes.js';
+import { registerPaymentPages } from './modules/wallet/payment-pages.js';
+import { registerWalletRoutes } from './modules/wallet/wallet.routes.js';
 import { APP_VERSION } from './version.js';
 
 export interface AppOptions {
@@ -43,6 +45,8 @@ export function createApp({ deps, audience }: AppOptions): express.Express {
   // Phones and desktop apps aren't browsers, so CORS only opens for origins listed in CORS_ORIGINS.
   app.use(cors({ origin: config.server.corsOrigins.length > 0 ? config.server.corsOrigins : false }));
   app.use(pinoHttp({ logger, autoLogging: { ignore: (req) => req.url === '/health' } }));
+  // PayMongo webhook and the GCash return page: before the JSON parser (the webhook needs raw bytes).
+  if (audience === 'app') registerPaymentPages(app, deps);
   app.use(express.json({ limit: '1mb' }));
 
   app.get('/health', (_req, res) => {
@@ -61,6 +65,7 @@ export function createApp({ deps, audience }: AppOptions): express.Express {
     registerRegistrationRoutes(deps, routes, limits);
     registerCatalogRoutes(deps, routes);
     registerTutorRoutes(deps, routes);
+    registerWalletRoutes(deps, routes, limits);
   }
 
   app.use('/api/v1', limits.api, routes.router);

@@ -146,8 +146,8 @@ API, and only the API holds keys.
 | `sessions` | tutor, category, title, description, skills[], priceHoney, ratingAvg, ratingCount, completedCount, active, searchText | searchText = normalised title + skills + description + tutor name, matched by word parts ("calc" finds "Calculus"; a text index only matches whole words) |
 | `slots` | session, tutor, startsAt, endsAt, topic, mode(online/face_to_face), venue (face to face only), capacity, bookedCount, status(scheduled/live/completed/cancelled), roomName, liveStartedAt, endedAt, reminderSentAt | tutor + startsAt (overlap check); `bookedCount ≤ capacity` enforced in the update filter |
 | `bookings` | learner, slot, session, tutor, status(confirmed/completed/declined/cancelled), priceHoney, discountHoney, paidHoney, voucher{item, code}, escrow(held/released/refunded) | unique (slot, learner) for active bookings |
-| `payments` | user, reference `TU-YYYYMMDD-XXXX`, pesoCentavos, honey, status(awaiting_gcash/honey_added/failed/expired), paymongo{intentId, paymentId}, checkoutUrl, expiresAt | unique reference, unique paymongo.intentId |
-| `honeyTransactions` | user, type, amount (signed), balanceAfter, ref{kind,id}, idempotencyKey, note, admin | unique idempotencyKey; user + createdAt |
+| `payments` | user, reference `TU-YYYYMMDD-XXXXXX`, pesoCentavos, honey, status(awaiting_gcash/honey_added/failed/expired), paymongo{intentId, paymentMethodId, paymentId, livemode}, checkoutUrl, expiresAt, lastCheckedAt | unique reference, unique paymongo.intentId |
+| `honeyTransactions` | user, type, amount (signed change to balance), cashableDelta, heldDelta, balanceAfter, cashableAfter, heldAfter, ref{kind,id}, idempotencyKey, note, admin | unique idempotencyKey; user + createdAt |
 | `cashouts` | tutor, honey, pesoCentavos, gcash{number,name}, payoutDate, status(requested/paid/rejected), gcashReference, receiptPath, rejectReason, paidBy | status + payoutDate |
 | `carts` | user, items[{slot, voucherItem}] | unique user |
 | `reviews` | booking, session, tutor, learner, rating, comment, helpful[userIds] | unique booking |
@@ -160,10 +160,12 @@ API, and only the API holds keys.
 | `missionProgress` | user, mission, periodKey, count, completedAt, claimedAt | unique (user, mission, periodKey) |
 | `pointsLedger` | user, delta, reason, ref, balanceAfter | user + createdAt (feeds the monthly leaderboard) |
 | `refreshTokens` | user, tokenHash, family, expiresAt, revokedAt, replacedBy | TTL on expiresAt |
-| `webhookEvents` | eventId, type, processedAt | unique eventId |
+| `webhookEvents` | provider, eventId, type, livemode, processedAt | unique (provider, eventId) |
 
-A system user **"SkillHive"** (role `system`) holds the treasury side of the ledger (voucher subsidies,
-top-up margin), so reports can reconcile pesos received against Honey issued.
+~~A system user "SkillHive" holds the treasury side of the ledger.~~ Changed in Phase 3: there is no treasury
+wallet document. Every ledger line says where Honey came from or went (`type`), so treasury figures (Honey
+issued by top-ups against pesos received, voucher subsidies) are sums over the ledger. One shared treasury
+document would have made every top-up in the system conflict with every other.
 
 ---
 
@@ -213,8 +215,8 @@ top-up margin), so reports can reconcile pesos received against Honey issued.
 | tutor | `GET /tutor/summary` (cashable, incoming, next payout) · `GET/POST /tutor/sessions` · `PATCH /tutor/sessions/:id` · `POST /tutor/sessions/:id/slots` (online or face to face; overlap check; seats by level and call size) · `GET /tutor/limits` (seats you may open now, online and face to face, and what the next level unlocks) · `GET /tutor/slots?when=upcoming\|past` · `PATCH /tutor/slots/:id` · `POST /tutor/slots/:id/cancel` · `PATCH /tutor/profile` · `GET /tutor/slots/:id/bookings` · `POST /tutor/bookings/:id/decline` |
 | bookings | `POST /bookings` · `GET /bookings?when=upcoming\|past` · `POST /bookings/:id/cancel` · `POST /bookings/:id/review` · `POST /reviews/:id/helpful` |
 | cart | `GET /cart` · `POST /cart/items` · `PATCH/DELETE /cart/items/:id` · `POST /cart/checkout` (all-or-nothing; failures listed per item) |
-| wallet | `GET /wallet` · `GET /wallet/transactions` · `POST /wallet/topups` · `GET /wallet/topups/:ref` (re-checks PayMongo if still awaiting) |
-| cash-outs | `GET/PUT /cashouts/account` · `POST /cashouts` · `GET /cashouts` |
+| wallet | `GET /wallet` (balance, top-up packs and limits, top-ups still waiting) · `GET /wallet/transactions` · `POST /wallet/topups` · `GET /wallet/topups/:ref` (re-checks PayMongo if still awaiting) |
+| cash-outs | `GET/PUT /cashouts/account` (PUT needs the password) · `POST /cashouts` · `GET /cashouts` |
 | chat | `GET /conversations` · `POST /conversations` (direct or support) · `GET/POST /conversations/:id/messages` · `POST /conversations/:id/read` · `POST /messages/:id/session-request` (accept/decline) |
 | notifications | `GET /notifications` · `POST /notifications/:id/read` · `POST /notifications/read-all` |
 | gamification | `GET /missions` · `POST /missions/:id/claim` · `GET /points/history` · `GET /shop` · `POST /shop/:id/buy` · `GET /inventory` · `POST /inventory/:id/equip` · `GET /leaderboard?board=hive\|hall&role=&college=&sort=` |
@@ -236,12 +238,12 @@ Messages are saved first, then emitted; the client sends a `clientId` so retries
 ### Jobs (single API instance; Asia/Manila)
 | Job | When | Does |
 | --- | --- | --- |
-| Top-up reconcile / expiry | every minute | ask PayMongo about awaiting top-ups; expire after 30 min |
+| Top-up reconcile / expiry | every minute | ask PayMongo about top-ups waiting > 2 min; expire after 30 min; keep asking about expired or failed ones every 15 min for 4 h 15 min (GCash checkouts stay open 4 h) |
 | Session reminders | every minute | notify booked learners and tutor 15 min before start |
 | Slot auto-close | every 5 min | Q2 / Q3 rules |
-| Sunday cash-out summary | Sun 07:00 | notify admins: count, total pesos, list |
+| Sunday cash-out summary | Sun 07:00 | notify admins: count, total pesos, list (Phase 7, with notifications) |
 | Ledger audit | daily 03:00 | flag wallet ≠ ledger drift |
-| Token cleanup | daily | remove expired refresh tokens |
+| ~~Token cleanup~~ | — | not needed: a TTL index on `refreshTokens.expiresAt` removes expired tokens (Phase 1) |
 
 Mission periods and the monthly leaderboard use date keys, so they need no reset job.
 
@@ -295,6 +297,7 @@ Phases 9 and 10 can overlap once Phase 7's API is stable.
 | 0. Set-up | Done Dec 4, 2026: backend check green (13 tests, incl. transactions on a real replica set); both apps analyze clean, tests pass, build and launch on Windows. Android licences still to accept. |
 | 1. Backend foundation | Done Dec 4, 2026: backend check green (85 tests in 11 files, one shared in-memory replica set). All four exit checks have tests. Also run for real: both listeners, sign-up, pending login, `create-admin` → forced password change, sockets refused without a token, no secrets in the server log. Details below. |
 | 2. Catalog and tutor tools | Done Dec 4, 2026: backend check green (132 tests in 14 files, incl. seats per slot by level, and online vs face-to-face slots). Exit checks covered: overlap rejected (within a request, against existing slots, across sessions, and under 5 simultaneous requests); search finds by title, part of a word, skill and tutor, and needs every word to match. Details below. |
+| 3. Honey wallet | Code done Dec 4, 2026: backend check green (175 tests in 17 files). Every automated exit check has a test: a duplicate webhook credits once (also 8 deliveries at once); bad, missing, tampered and wrong-mode signatures get 401; a late webhook is covered by the reconcile job (and a payment after expiry still lands); ₱20 → 19 Honey; cash-out below 100 refused; payout date for every weekday around Manila midnight; reject returns the Honey. Also run for real: server + jobs, signed webhook, duplicate, tampered → 401, return page, no secrets in the log. **Still to do: the manual PayMongo test-mode top-up through a Funnel URL** (needs your test keys; steps in §12). Details below. |
 
 Phase 1 notes, for later phases:
 
@@ -315,7 +318,19 @@ Phase 2 notes, for later phases:
 - **Slot rules:** start in the future and at most 90 days ahead; 15 min to 4 h long; times rounded to the minute. A booked slot can't be moved, and its capacity can't drop below the seats taken. Both rules are repeated in the update filter, so Phase 4 bookings can't race them.
 - **Seats per slot grow with the tutor's level** (Q13), **and an online slot also fits one video call** (Q14): online = the smaller of the level's seats and `VIDEO_CALL_MAX_PEOPLE − 1`; face to face = the level's seats. The level is read inside the same transaction that takes the schedule lock. A batch with one slot over the limit saves nothing. The error names the slot and says which limit was hit: `seats_above_level_limit` (with what the next level unlocks) or `seats_above_video_call_limit` (with how many a face-to-face class could take). If a tutor's limit drops (settings changed), their existing slots keep their seats and may be lowered, but not raised past the new limit. Levels come from XP in Phase 5; until then everyone is level 1 (2 seats) unless the v1 import (Phase 8) brings a level over.
 - **Online or face to face is set per slot** (default online), so one session can have both. A face-to-face slot needs a venue; an online slot never has one. The class type can change only while nobody has booked (like the time). The venue can still change after booking (a room swap), so Phase 5 must notify the booked learners when it does.
-- **Still to come:** `/tutor/summary` needs the wallet (Phase 3). Cancelling a booked slot (with refunds), `/tutor/slots/:id/bookings` and `/tutor/bookings/:id/decline` need bookings (Phase 4). `/sessions/:id/reviews` needs reviews (Phase 5). An admin edit to a tutor's name must call `refreshTutorSearchText` (Phase 7).
+- **Still to come:** ~~`/tutor/summary` needs the wallet (Phase 3).~~ Built in Phase 3. Cancelling a booked slot (with refunds), `/tutor/slots/:id/bookings` and `/tutor/bookings/:id/decline` need bookings (Phase 4). `/sessions/:id/reviews` needs reviews (Phase 5). An admin edit to a tutor's name must call `refreshTutorSearchText` (Phase 7).
+
+Phase 3 notes, for later phases:
+
+- **One door for Honey:** only `modules/wallet/wallet.service.ts` changes balances (`credit`, `debit`, `holdForCashout`, `releaseHold`), each inside the caller's transaction, each writing a ledger line with a unique idempotency key. It writes the new wallet only if the wallet is still what it read. Emit `wallet:updated` after the transaction commits. Phase 4 uses `debit` for bookings (type `booking_payment`), `credit` for refunds (`booking_refund`) and `credit(..., { cashable: true })` for tutor earnings (`earning`).
+- **Spending uses Honey that wasn't earned first** (Q4): cashable becomes min(cashable, new balance). Tested.
+- **Top-ups are credited in one function** (`creditPaidTopup`) used by the webhook, the reconcile job and `GET /wallet/topups/:ref`. A top-up moves to `honey_added` once; the ledger key is `topup:<reference>`. A payment for the wrong amount, currency or mode is never credited (logged as an error for a person to check). A payment that lands after `expired` or `failed` still counts: GCash checkouts stay open for 4 hours.
+- **Webhook:** `POST /webhooks/paymongo` (public listener only) reads the raw body; the signature is HMAC-SHA256 of `<t>.<raw body>` with the webhook secret, compared with `te` in test mode and `li` in live mode. PayMongo's current docs page for this didn't load while building, so the manual test is also the check that this is still the format. Events are deduplicated by ID; an event for the other mode (test vs live) is ignored.
+- **Limits:** at most 3 top-ups waiting for GCash per user; packs ₱100, ₱200, ₱500, ₱1,000 or any ₱20 step from ₱20 to ₱5,000. Without PayMongo keys, top-ups answer 503 and the wallet says `available: false`.
+- **Cash-outs:** tutors only, at least 100 Honey, from earned Honey only. The request copies the GCash account, so a later change can't redirect it. Changing the account needs the password and is audited (last 4 digits only). Payout date: Mon–Sat → that Sunday; Saturday after the cut-off or any Sunday → the next Sunday (Asia/Manila). Mark paid and reject are service functions; Phase 7 adds the admin routes, the receipt upload and the "overdue" view.
+- **Admin adjust and ledger audit** are service functions (Phase 7 adds routes). The audit runs daily at 03:00 Manila and logs any wallet that differs from the sum of its ledger lines. Phase 8: imported v1 balances must be written as `opening_balance` ledger lines, or the audit flags them.
+- **`/tutor/summary`** shows the wallet, the next payout and pending cash-outs; `incomingHoney` is 0 until Phase 4 adds bookings.
+- **Jobs** run in the API process (`src/jobs/scheduler.ts`): top-up reconcile every minute, ledger audit daily. Tests call the job functions directly.
 
 ---
 
@@ -339,6 +354,7 @@ Phase 2 notes, for later phases:
 | `flutter doctor --android-licenses` | Phase 0 |
 | MongoDB Community Server on this PC, for development (tests need nothing installed) | Phase 1 |
 | PayMongo test keys; payout account in the PayMongo dashboard | Phase 3 |
+| **Phase 3 manual check:** put the test secret key in `backend/.env` (`PAYMONGO_SECRET_KEY=sk_test_…`) and set `PUBLIC_BASE_URL` to the Funnel address; start the API; `tailscale funnel 4000`; `npm run paymongo:webhook -- create https://<pc>.<tailnet>.ts.net/webhooks/paymongo` and put the printed `PAYMONGO_WEBHOOK_SECRET` in `.env`; restart; top up ₱20 from a signed-in account, open the checkout URL, press Authorize → the wallet shows 19 Honey within seconds (webhook), and a second try with Fail shows "failed" | Phase 3 |
 | Tailscale on the machine that runs the API, with MagicDNS, HTTPS certificates and Funnel turned on in the tailnet's settings and policy | Phase 3 manual test |
 | LiveKit Cloud project (URL, API key, secret) | Phase 6 |
 | Tailscale on every admin PC, signed in to your tailnet | Phase 9 |

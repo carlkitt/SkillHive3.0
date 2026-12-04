@@ -7,7 +7,15 @@ export function createLogger(config: Pick<Config, 'env' | 'logLevel'>): Logger {
   return pino({
     level: config.env === 'test' ? 'silent' : config.logLevel,
     redact: {
-      paths: ['req.headers.authorization', 'req.headers.cookie', '*.password', '*.passwordHash', '*.token'],
+      paths: [
+        'req.headers.authorization',
+        'req.headers.cookie',
+        // Not a secret, but a valid signature has no business in a log file either.
+        'req.headers["paymongo-signature"]',
+        '*.password',
+        '*.passwordHash',
+        '*.token',
+      ],
       censor: '[redacted]',
     },
     ...(config.env === 'development'

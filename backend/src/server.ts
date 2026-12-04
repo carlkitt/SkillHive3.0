@@ -5,6 +5,7 @@ import { ConfigError, loadConfig } from './config/env.js';
 import { connectDatabase, disconnectDatabase } from './db/connect.js';
 import { initModels } from './db/models.js';
 import { createDeps } from './deps.js';
+import { startJobs } from './jobs/scheduler.js';
 import { createLogger } from './lib/logger.js';
 import { attachSocketServer } from './realtime/socket.js';
 
@@ -40,6 +41,9 @@ async function main(): Promise<void> {
     ),
   );
 
+  const stopJobs = startJobs(deps);
+  if (!deps.paymongo) logger.warn('PAYMONGO_SECRET_KEY is not set: GCash top-ups are off');
+
   let stopping = false;
   const shutdown = (signal: string) => {
     if (stopping) return;
@@ -47,6 +51,7 @@ async function main(): Promise<void> {
     logger.info({ signal }, 'shutting down');
     // Don't hang forever on open sockets.
     setTimeout(() => process.exit(1), 10_000).unref();
+    stopJobs();
     deps.realtime
       .close()
       .then(() => Promise.all(listeners.map(({ server }) => new Promise((r) => server.close(r)))))

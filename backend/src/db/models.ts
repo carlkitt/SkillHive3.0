@@ -1,8 +1,11 @@
 import type { Model } from 'mongoose';
 import { ApprovalBatch } from '../models/approval-batch.js';
 import { AuditLog } from '../models/audit-log.js';
+import { Cashout } from '../models/cashout.js';
 import { Category } from '../models/category.js';
 import { FeaturedTutor } from '../models/featured-tutor.js';
+import { HoneyTransaction } from '../models/honey-transaction.js';
+import { Payment } from '../models/payment.js';
 import { ReconciliationLog } from '../models/reconciliation-log.js';
 import { RefreshToken } from '../models/refresh-token.js';
 import { Registration } from '../models/registration.js';
@@ -10,6 +13,7 @@ import { RosterStudent } from '../models/roster-student.js';
 import { Slot } from '../models/slot.js';
 import { TutoringSession } from '../models/tutoring-session.js';
 import { User } from '../models/user.js';
+import { WebhookEvent } from '../models/webhook-event.js';
 
 /** Every model, so collections and indexes exist before the first transaction touches them. */
 export const allModels: Model<never>[] = [
@@ -24,6 +28,10 @@ export const allModels: Model<never>[] = [
   FeaturedTutor,
   TutoringSession,
   Slot,
+  Payment,
+  HoneyTransaction,
+  Cashout,
+  WebhookEvent,
 ] as unknown as Model<never>[];
 
 /** Creates missing collections and indexes. Safe to run on every start; never drops anything. */

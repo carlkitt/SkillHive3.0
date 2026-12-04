@@ -30,11 +30,18 @@ cp .env.example .env    # then fill in MONGODB_URI and JWT_ACCESS_SECRET
 npm run dev             # public API on http://127.0.0.1:4000, admin API on :4001, health check at /health
 npm run check           # typecheck + lint + tests
 npm run create-admin -- --username hiveadmin --name "Hive Admin"   # prints a one-time password
+npm run paymongo:webhook -- list                                     # PayMongo webhooks for the key in .env
+npm run paymongo:webhook -- create https://<server>.<tailnet>.ts.net/webhooks/paymongo
 ```
 
 The API runs two listeners: the public one (published with Tailscale Funnel) serves the SkillHive app; the
 admin one (Tailscale Serve, tailnet-only) serves the admin app. Admin routes and admin sign-in exist only on
 the admin listener. `npm run create-admin -- --username <name> --reset` gives an admin a new one-time password.
+
+GCash top-ups need `PAYMONGO_SECRET_KEY` and `PAYMONGO_WEBHOOK_SECRET` in `.env` (test keys while developing);
+without them the API runs and top-ups answer "not available". `paymongo:webhook create` registers the webhook and
+prints its secret. A background job asks PayMongo about unsettled top-ups every minute, so local development works
+even without a public URL for the webhook.
 
 Tests start their own in-memory MongoDB replica set, so `npm test` works without a database.
 Run them with `npm test`, not `npx vitest`: the npm script fixes a Windows drive-letter quirk.
