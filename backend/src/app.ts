@@ -1,25 +1,41 @@
 import cors from 'cors';
 import express, { type ErrorRequestHandler, type RequestHandler } from 'express';
 import helmet from 'helmet';
+import multer from 'multer';
 import { pinoHttp } from 'pino-http';
 import { ZodError } from 'zod';
-import type { Config } from './config/env.js';
+import type { Audience, Deps } from './deps.js';
+import { createAuthGuards } from './http/auth-guard.js';
+import { createRateLimits } from './http/rate-limit.js';
+import { Routes, type RouteInfo } from './http/routes.js';
+import { MAX_IMAGE_BYTES } from './http/upload.js';
 import { AppError } from './lib/errors.js';
 import type { Logger } from './lib/logger.js';
+import { registerAuthRoutes } from './modules/auth/auth.routes.js';
+import { registerFileRoutes } from './modules/files/files.routes.js';
+import { registerRegistrationRoutes } from './modules/registrations/registrations.routes.js';
+import { registerUserRoutes } from './modules/users/users.routes.js';
 import { APP_VERSION } from './version.js';
 
-export interface AppDeps {
-  config: Config;
-  logger: Logger;
+export interface AppOptions {
+  deps: Deps;
+  /** app: the public listener (Tailscale Funnel) · admin: the tailnet-only listener. */
+  audience: Audience;
 }
 
-/** Builds the public API app. Routes are mounted per module as the phases land. */
-export function createApp({ config, logger }: AppDeps): express.Express {
+// Defence in depth: these never leave the API, even if a handler sends a raw document by mistake.
+const SECRET_KEYS = new Set(['passwordHash', 'tokenHash']);
+const stripSecrets = (key: string, value: unknown) => (SECRET_KEYS.has(key) ? undefined : value);
+
+/** Builds one listener's app. Each listener has its own route table, guards and rate limits. */
+export function createApp({ deps, audience }: AppOptions): express.Express {
+  const { config, logger } = deps;
   const app = express();
 
   app.disable('x-powered-by');
   // Requests arrive through Tailscale Funnel / Serve on this machine.
   app.set('trust proxy', 'loopback');
+  app.set('json replacer', stripSecrets);
   app.use(helmet());
   // Phones and desktop apps aren't browsers, so CORS only opens for origins listed in CORS_ORIGINS.
   app.use(cors({ origin: config.server.corsOrigins.length > 0 ? config.server.corsOrigins : false }));
@@ -27,13 +43,30 @@ export function createApp({ config, logger }: AppDeps): express.Express {
   app.use(express.json({ limit: '1mb' }));
 
   app.get('/health', (_req, res) => {
-    res.json({ status: 'ok', version: APP_VERSION, time: new Date().toISOString() });
+    res.json({ status: 'ok', version: APP_VERSION, time: deps.now().toISOString() });
   });
+
+  const registry: RouteInfo[] = [];
+  app.locals['routes'] = registry;
+  const limits = createRateLimits(config);
+  const routes = new Routes('/api/v1', registry, createAuthGuards(deps, audience));
+
+  registerAuthRoutes(deps, routes, audience, limits);
+  if (audience === 'app') registerRegistrationRoutes(deps, routes, limits);
+  registerUserRoutes(deps, routes, audience);
+  registerFileRoutes(deps, routes, audience);
+
+  app.use('/api/v1', limits.api, routes.router);
 
   app.use(notFoundHandler);
   app.use(errorHandler(logger));
 
   return app;
+}
+
+/** Every route this app registered, with its access level (for the route-table auth test). */
+export function routeTable(app: express.Express): RouteInfo[] {
+  return (app.locals as { routes: RouteInfo[] }).routes;
 }
 
 const notFoundHandler: RequestHandler = (req, res) => {
@@ -54,6 +87,15 @@ function errorHandler(logger: Logger): ErrorRequestHandler {
           details: err.issues.map((i) => ({ path: i.path.join('.'), message: i.message })),
         },
       });
+      return;
+    }
+    if (err instanceof multer.MulterError) {
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        const mb = MAX_IMAGE_BYTES / (1024 * 1024);
+        res.status(413).json({ error: { code: 'file_too_large', message: `Photos must be ${mb} MB or smaller.` } });
+      } else {
+        res.status(400).json({ error: { code: 'invalid_upload', message: 'The upload was not in the expected form.' } });
+      }
       return;
     }
     if (isBodyParseError(err)) {

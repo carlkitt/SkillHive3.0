@@ -1,13 +1,8 @@
-import { MongoMemoryReplSet } from 'mongodb-memory-server';
+import { randomUUID } from 'node:crypto';
+import { inject } from 'vitest';
 
-/**
- * Starts a real single-node MongoDB replica set (the same shape as production), so tests
- * exercise transactions exactly as the server PC will.
- */
-export async function startTestReplSet(dbName = 'skillhive_test') {
-  const replSet = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger' } });
-  return {
-    uri: replSet.getUri(dbName),
-    stop: () => replSet.stop(),
-  };
+/** A connection string for a fresh, uniquely named database on the shared test replica set. */
+export function testDatabaseUri(prefix = 'test'): string {
+  const name = `${prefix}_${randomUUID().replaceAll('-', '').slice(0, 16)}`;
+  return inject('mongoUriTemplate').replace('__DB__', name);
 }

@@ -27,9 +27,14 @@ The build follows [docs/BUILD_PLAN.md](docs/BUILD_PLAN.md) phase by phase.
 cd backend
 npm install
 cp .env.example .env    # then fill in MONGODB_URI and JWT_ACCESS_SECRET
-npm run dev             # API on http://127.0.0.1:4000, health check at /health
+npm run dev             # public API on http://127.0.0.1:4000, admin API on :4001, health check at /health
 npm run check           # typecheck + lint + tests
+npm run create-admin -- --username hiveadmin --name "Hive Admin"   # prints a one-time password
 ```
+
+The API runs two listeners: the public one (published with Tailscale Funnel) serves the SkillHive app; the
+admin one (Tailscale Serve, tailnet-only) serves the admin app. Admin routes and admin sign-in exist only on
+the admin listener. `npm run create-admin -- --username <name> --reset` gives an admin a new one-time password.
 
 Tests start their own in-memory MongoDB replica set, so `npm test` works without a database.
 Run them with `npm test`, not `npx vitest`: the npm script fixes a Windows drive-letter quirk.

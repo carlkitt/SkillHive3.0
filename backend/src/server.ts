@@ -1,32 +1,58 @@
 import { existsSync } from 'node:fs';
-import type { Server } from 'node:http';
+import { createServer, type Server } from 'node:http';
 import { createApp } from './app.js';
 import { ConfigError, loadConfig } from './config/env.js';
 import { connectDatabase, disconnectDatabase } from './db/connect.js';
+import { initModels } from './db/models.js';
+import { createDeps } from './deps.js';
 import { createLogger } from './lib/logger.js';
+import { attachSocketServer } from './realtime/socket.js';
 
 async function main(): Promise<void> {
   if (existsSync('.env')) process.loadEnvFile('.env');
 
   const config = loadConfig();
   const logger = createLogger(config);
+  const deps = createDeps(config, logger);
 
   await connectDatabase(config.mongo.uri, logger);
+  await initModels();
 
-  const app = createApp({ config, logger });
-  const server: Server = app.listen(config.server.port, config.server.host, () => {
-    logger.info(`SkillHive API listening on http://${config.server.host}:${config.server.port}`);
-  });
+  // Two listeners on localhost: Tailscale Funnel publishes the first, Tailscale Serve
+  // (tailnet-only) the second, so admin routes are unreachable from the internet.
+  const listeners: { name: string; port: number; server: Server }[] = [
+    { name: 'public', port: config.server.port, server: createServer(createApp({ deps, audience: 'app' })) },
+    { name: 'admin', port: config.server.adminPort, server: createServer(createApp({ deps, audience: 'admin' })) },
+  ];
+  deps.realtime.attach(attachSocketServer(listeners[0]!.server, deps, 'app'));
+  deps.realtime.attach(attachSocketServer(listeners[1]!.server, deps, 'admin'));
 
+  await Promise.all(
+    listeners.map(
+      ({ name, port, server }) =>
+        new Promise<void>((resolve, reject) => {
+          server.once('error', reject);
+          server.listen(port, config.server.host, () => {
+            logger.info(`SkillHive ${name} API listening on http://${config.server.host}:${port}`);
+            resolve();
+          });
+        }),
+    ),
+  );
+
+  let stopping = false;
   const shutdown = (signal: string) => {
+    if (stopping) return;
+    stopping = true;
     logger.info({ signal }, 'shutting down');
-    server.close(() => {
-      disconnectDatabase()
-        .catch((err: unknown) => logger.error({ err }, 'error while disconnecting'))
-        .finally(() => process.exit(0));
-    });
     // Don't hang forever on open sockets.
     setTimeout(() => process.exit(1), 10_000).unref();
+    deps.realtime
+      .close()
+      .then(() => Promise.all(listeners.map(({ server }) => new Promise((r) => server.close(r)))))
+      .then(() => disconnectDatabase())
+      .catch((err: unknown) => logger.error({ err }, 'error while shutting down'))
+      .finally(() => process.exit(0));
   };
   process.on('SIGINT', () => shutdown('SIGINT'));
   process.on('SIGTERM', () => shutdown('SIGTERM'));

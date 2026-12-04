@@ -26,6 +26,14 @@ const envSchema = z
 
     MONGODB_URI: z.string().min(1, 'MONGODB_URI is required'),
     JWT_ACCESS_SECRET: z.string().min(32, 'JWT_ACCESS_SECRET must be at least 32 characters'),
+    ACCESS_TOKEN_TTL_MINUTES: z.coerce.number().int().min(1).max(60).default(15),
+    REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().min(1).max(90).default(30),
+    BCRYPT_ROUNDS: z.coerce.number().int().min(4).max(15).default(12),
+
+    // Abuse limits, per client IP (and per username for login).
+    RATE_LIMIT_LOGIN_PER_15_MIN: z.coerce.number().int().min(1).default(10),
+    RATE_LIMIT_AUTH_PER_15_MIN: z.coerce.number().int().min(1).default(60),
+    RATE_LIMIT_API_PER_MIN: z.coerce.number().int().min(1).default(300),
 
     UPLOADS_DIR: z.string().default('./uploads'),
     BUSINESS_TIMEZONE: z.string().default('Asia/Manila'),
@@ -120,7 +128,17 @@ function toConfig(env: z.infer<typeof envSchema>) {
       corsOrigins: env.CORS_ORIGINS?.split(',').map((o) => o.trim()).filter(Boolean) ?? [],
     },
     mongo: { uri: env.MONGODB_URI },
-    auth: { accessSecret: env.JWT_ACCESS_SECRET },
+    auth: {
+      accessSecret: env.JWT_ACCESS_SECRET,
+      accessTtlMinutes: env.ACCESS_TOKEN_TTL_MINUTES,
+      refreshTtlDays: env.REFRESH_TOKEN_TTL_DAYS,
+      bcryptRounds: env.BCRYPT_ROUNDS,
+    },
+    rateLimits: {
+      loginPer15Min: env.RATE_LIMIT_LOGIN_PER_15_MIN,
+      authPer15Min: env.RATE_LIMIT_AUTH_PER_15_MIN,
+      apiPerMin: env.RATE_LIMIT_API_PER_MIN,
+    },
     uploadsDir: env.UPLOADS_DIR,
     timezone: env.BUSINESS_TIMEZONE,
     paymongo: { secretKey: env.PAYMONGO_SECRET_KEY, webhookSecret: env.PAYMONGO_WEBHOOK_SECRET },

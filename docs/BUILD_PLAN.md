@@ -205,7 +205,7 @@ top-up margin), so reports can reconcile pesos received against Honey issued.
 
 | Module | Endpoints |
 | --- | --- |
-| auth | `POST /auth/register` (multipart, optional ID photo) · `GET /auth/registration-status` · `POST /auth/login` · `POST /auth/refresh` · `POST /auth/logout` · `POST /auth/change-password` |
+| auth | `POST /auth/register` (multipart, optional ID photo) · `POST /auth/registration-status` (username + student ID in the body, so IDs stay out of URLs and logs) · `POST /auth/login` · `POST /auth/refresh` · `POST /auth/logout` · `POST /auth/change-password` |
 | me | `GET/PATCH /me` · `POST /me/avatar` · `POST /me/apply-tutor` · `GET /users/lookup?q=` (add friend by ID, username or name; public fields only) |
 | catalog | `GET /categories` · `GET /categories/:id/sessions` · `GET /featured-tutors` · `GET /search?q=` · `GET /sessions/:id` · `GET /sessions/:id/slots` · `GET /sessions/:id/reviews` · `GET /tutors/:id` |
 | tutor | `GET /tutor/summary` (cashable, incoming, next payout) · `POST/PATCH /tutor/sessions` · `POST /tutor/sessions/:id/slots` (overlap check) · `PATCH /tutor/slots/:id` · `POST /tutor/slots/:id/cancel` · `GET /tutor/slots/:id/bookings` · `POST /tutor/bookings/:id/decline` |
@@ -291,6 +291,18 @@ Phases 9 and 10 can overlap once Phase 7's API is stable.
 | Phase | Status |
 | --- | --- |
 | 0. Set-up | Done Dec 4, 2026: backend check green (13 tests, incl. transactions on a real replica set); both apps analyze clean, tests pass, build and launch on Windows. Android licences still to accept. |
+| 1. Backend foundation | Done Dec 4, 2026: backend check green (85 tests in 11 files, one shared in-memory replica set). All four exit checks have tests. Also run for real: both listeners, sign-up, pending login, `create-admin` → forced password change, sockets refused without a token, no secrets in the server log. Details below. |
+
+Phase 1 notes, for later phases:
+
+- **Both listeners already run** (public 4000, admin 4001). Login, refresh, logout, change password, `/me` and avatars are on both. Sign-up and user lookup are public-listener only. ID photos (`/files/ids`) are admin-listener only. Phase 7 adds the admin routes.
+- **Accounts with only the admin role can't sign in on the public listener.** Their password is never checked there, so the internet-facing API can't be used to guess admin passwords. A student who is also an admin can use both apps.
+- **Registration review** (`approveInSession`, `approveRegistration`, `rejectRegistration`) is built and tested as service functions; Phase 7 puts routes on them. Bulk approval runs `approveInSession` for several sign-ups in one transaction.
+- **Approval gives the learner role.** A "Forager Bee" sign-up keeps `wantsToTutor` on the registration, and Phase 2 turns it into a tutor application.
+- **Refresh tokens work exactly once.** Two refreshes with the same token, even at the same moment, end that login (theft detection). The Phase 10 API client must run one refresh at a time and queue other requests behind it.
+- **Roster score is a faithful v1 port:** one typo in the name gives name similarity 76, not ~95. Strong matches still need the student ID (no-ID cap 50).
+- **Uploads:** every image is decoded and re-encoded to WebP under a random name, which strips EXIF (GPS). Max 5 MB; JPEG, PNG and WebP accepted. Files are served only through access-checked routes.
+- **Socket.IO:** a token is checked on connect; each socket joins `user:<id>`, plus `admins` on the admin listener. `deps.realtime` sends events and drops a user's sockets on password change.
 
 ---
 

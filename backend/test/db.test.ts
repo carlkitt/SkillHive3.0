@@ -2,23 +2,19 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import mongoose, { Schema } from 'mongoose';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { assertReplicaSet, connectDatabase, disconnectDatabase, withTransaction } from '../src/db/connect.js';
-import { startTestReplSet } from './helpers/mongo.js';
+import { testDatabaseUri } from './helpers/mongo.js';
 
 // A throwaway model, only to prove transactions behave on this machine's MongoDB build.
 const Jar = mongoose.model('TestJar', new Schema({ name: String, honey: { type: Number, min: 0 } }));
 
-let stop: () => Promise<boolean>;
-
 beforeAll(async () => {
-  const replSet = await startTestReplSet();
-  stop = replSet.stop;
-  await connectDatabase(replSet.uri);
+  await connectDatabase(testDatabaseUri('db'));
   await Jar.createCollection();
 });
 
 afterAll(async () => {
+  await mongoose.connection.dropDatabase();
   await disconnectDatabase();
-  await stop();
 });
 
 describe('MongoDB replica set + transactions', () => {

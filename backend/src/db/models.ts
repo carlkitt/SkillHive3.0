@@ -1,0 +1,30 @@
+import type { Model } from 'mongoose';
+import { ApprovalBatch } from '../models/approval-batch.js';
+import { AuditLog } from '../models/audit-log.js';
+import { ReconciliationLog } from '../models/reconciliation-log.js';
+import { RefreshToken } from '../models/refresh-token.js';
+import { Registration } from '../models/registration.js';
+import { RosterStudent } from '../models/roster-student.js';
+import { User } from '../models/user.js';
+
+/** Every model, so collections and indexes exist before the first transaction touches them. */
+export const allModels: Model<never>[] = [
+  User,
+  Registration,
+  RosterStudent,
+  ReconciliationLog,
+  ApprovalBatch,
+  AuditLog,
+  RefreshToken,
+] as unknown as Model<never>[];
+
+/** Creates missing collections and indexes. Safe to run on every start; never drops anything. */
+export async function initModels(): Promise<void> {
+  for (const m of allModels) {
+    await m.createCollection().catch((err: unknown) => {
+      // 48 = NamespaceExists
+      if ((err as { code?: number }).code !== 48) throw err;
+    });
+    await m.createIndexes();
+  }
+}
