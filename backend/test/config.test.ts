@@ -1,0 +1,43 @@
+import { describe, expect, it } from 'vitest';
+import { ConfigError, loadConfig } from '../src/config/env.js';
+import { baseTestEnv, testConfig } from './helpers/config.js';
+
+describe('loadConfig', () => {
+  it('applies the proposal defaults', () => {
+    const config = testConfig();
+    expect(config.server.port).toBe(4000);
+    expect(config.server.adminPort).toBe(4001);
+    expect(config.timezone).toBe('Asia/Manila');
+    expect(config.business.topup).toMatchObject({ honeyPer100Pesos: 95, minPesos: 20, maxPesos: 5000, stepPesos: 20 });
+    expect(config.business.cashout).toMatchObject({ minHoney: 100, centavosPerHoney: 100, saturdayCutoff: '23:59' });
+    expect(config.business.bookings).toEqual({ cancelWindowHours: 24, autoCompleteAfterHours: 2 });
+    expect(config.business.referralRewardPoints).toBe(0);
+  });
+
+  it('rejects a missing MongoDB URI and a short JWT secret, listing both', () => {
+    const run = () => loadConfig({ NODE_ENV: 'test', JWT_ACCESS_SECRET: 'short' });
+    expect(run).toThrow(ConfigError);
+    expect(run).toThrow(/MONGODB_URI/);
+    expect(run).toThrow(/JWT_ACCESS_SECRET/);
+  });
+
+  it('requires PayMongo and LiveKit keys in production', () => {
+    expect(() => loadConfig({ ...baseTestEnv, NODE_ENV: 'production' })).toThrow(/PAYMONGO_SECRET_KEY/);
+  });
+
+  it('rejects top-up settings that would create fractional Honey', () => {
+    expect(() => testConfig({ TOPUP_STEP_PESOS: '10' })).toThrow(/multiple of 100/);
+    expect(() => testConfig({ TOPUP_MIN_PESOS: '30' })).toThrow(/multiples of TOPUP_STEP_PESOS/);
+  });
+
+  it('rejects an unknown time zone and clashing ports', () => {
+    expect(() => testConfig({ BUSINESS_TIMEZONE: 'Mars/Olympus' })).toThrow(/time zone/);
+    expect(() => testConfig({ ADMIN_PORT: '4000' })).toThrow(/ADMIN_PORT/);
+  });
+
+  it('parses CORS origins and trims the public URL', () => {
+    const config = testConfig({ CORS_ORIGINS: 'https://a.example, https://b.example', PUBLIC_BASE_URL: 'https://x.ts.net/' });
+    expect(config.server.corsOrigins).toEqual(['https://a.example', 'https://b.example']);
+    expect(config.server.publicBaseUrl).toBe('https://x.ts.net');
+  });
+});

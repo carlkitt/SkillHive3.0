@@ -1,0 +1,158 @@
+import { z } from 'zod';
+
+/**
+ * Every setting the API needs, read from the environment and checked once at startup.
+ * The business numbers from the proposal (rates, minimums, windows) live here too, so they
+ * can change without touching code.
+ */
+
+const int = (fallback: number) => z.coerce.number().int().nonnegative().default(fallback);
+const optionalString = z
+  .string()
+  .trim()
+  .optional()
+  .transform((v) => (v ? v : undefined));
+
+const envSchema = z
+  .object({
+    NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+    LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+
+    HOST: z.string().default('127.0.0.1'),
+    PORT: z.coerce.number().int().min(1).max(65535).default(4000),
+    ADMIN_PORT: z.coerce.number().int().min(1).max(65535).default(4001),
+    PUBLIC_BASE_URL: z.url().default('http://localhost:4000'),
+    CORS_ORIGINS: optionalString,
+
+    MONGODB_URI: z.string().min(1, 'MONGODB_URI is required'),
+    JWT_ACCESS_SECRET: z.string().min(32, 'JWT_ACCESS_SECRET must be at least 32 characters'),
+
+    UPLOADS_DIR: z.string().default('./uploads'),
+    BUSINESS_TIMEZONE: z.string().default('Asia/Manila'),
+
+    PAYMONGO_SECRET_KEY: optionalString,
+    PAYMONGO_WEBHOOK_SECRET: optionalString,
+
+    LIVEKIT_URL: optionalString,
+    LIVEKIT_API_KEY: optionalString,
+    LIVEKIT_API_SECRET: optionalString,
+
+    // Business settings (proposal page 28 + decisions in docs/BUILD_PLAN.md §2)
+    TOPUP_HONEY_PER_100_PESOS: int(95),
+    TOPUP_MIN_PESOS: int(20),
+    TOPUP_MAX_PESOS: int(5000),
+    TOPUP_STEP_PESOS: int(20),
+    TOPUP_EXPIRY_MINUTES: int(30),
+    CASHOUT_MIN_HONEY: int(100),
+    CASHOUT_CENTAVOS_PER_HONEY: int(100),
+    CASHOUT_CUTOFF_SATURDAY: z
+      .string()
+      .regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'CASHOUT_CUTOFF_SATURDAY must be HH:mm')
+      .default('23:59'),
+    CANCEL_WINDOW_HOURS: int(24),
+    AUTO_COMPLETE_AFTER_HOURS: int(2),
+    REFERRAL_REWARD_POINTS: int(0),
+    ROSTER_STRONG_MATCH_SCORE: int(85),
+  })
+  .superRefine((env, ctx) => {
+    if (!isValidTimeZone(env.BUSINESS_TIMEZONE)) {
+      ctx.addIssue({ code: 'custom', path: ['BUSINESS_TIMEZONE'], message: 'Unknown time zone' });
+    }
+    if (env.PORT === env.ADMIN_PORT) {
+      ctx.addIssue({ code: 'custom', path: ['ADMIN_PORT'], message: 'ADMIN_PORT must differ from PORT' });
+    }
+    // Honey must always be a whole number: every allowed top-up amount must convert exactly.
+    if (env.TOPUP_STEP_PESOS === 0 || (env.TOPUP_STEP_PESOS * env.TOPUP_HONEY_PER_100_PESOS) % 100 !== 0) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['TOPUP_STEP_PESOS'],
+        message: 'TOPUP_STEP_PESOS × TOPUP_HONEY_PER_100_PESOS must be a multiple of 100',
+      });
+    } else if (env.TOPUP_MIN_PESOS % env.TOPUP_STEP_PESOS !== 0 || env.TOPUP_MAX_PESOS % env.TOPUP_STEP_PESOS !== 0) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['TOPUP_MIN_PESOS'],
+        message: 'TOPUP_MIN_PESOS and TOPUP_MAX_PESOS must be multiples of TOPUP_STEP_PESOS',
+      });
+    }
+    if (env.TOPUP_MIN_PESOS > env.TOPUP_MAX_PESOS) {
+      ctx.addIssue({ code: 'custom', path: ['TOPUP_MAX_PESOS'], message: 'TOPUP_MAX_PESOS is below TOPUP_MIN_PESOS' });
+    }
+    if (env.NODE_ENV === 'production') {
+      const required = [
+        'PAYMONGO_SECRET_KEY',
+        'PAYMONGO_WEBHOOK_SECRET',
+        'LIVEKIT_URL',
+        'LIVEKIT_API_KEY',
+        'LIVEKIT_API_SECRET',
+      ] as const;
+      for (const key of required) {
+        if (!env[key]) ctx.addIssue({ code: 'custom', path: [key], message: `${key} is required in production` });
+      }
+    }
+  });
+
+function isValidTimeZone(timeZone: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export class ConfigError extends Error {
+  override name = 'ConfigError';
+}
+
+export type Config = ReturnType<typeof toConfig>;
+
+function toConfig(env: z.infer<typeof envSchema>) {
+  return {
+    env: env.NODE_ENV,
+    isProduction: env.NODE_ENV === 'production',
+    logLevel: env.LOG_LEVEL,
+    server: {
+      host: env.HOST,
+      port: env.PORT,
+      adminPort: env.ADMIN_PORT,
+      publicBaseUrl: env.PUBLIC_BASE_URL.replace(/\/+$/, ''),
+      corsOrigins: env.CORS_ORIGINS?.split(',').map((o) => o.trim()).filter(Boolean) ?? [],
+    },
+    mongo: { uri: env.MONGODB_URI },
+    auth: { accessSecret: env.JWT_ACCESS_SECRET },
+    uploadsDir: env.UPLOADS_DIR,
+    timezone: env.BUSINESS_TIMEZONE,
+    paymongo: { secretKey: env.PAYMONGO_SECRET_KEY, webhookSecret: env.PAYMONGO_WEBHOOK_SECRET },
+    livekit: { url: env.LIVEKIT_URL, apiKey: env.LIVEKIT_API_KEY, apiSecret: env.LIVEKIT_API_SECRET },
+    business: {
+      topup: {
+        honeyPer100Pesos: env.TOPUP_HONEY_PER_100_PESOS,
+        minPesos: env.TOPUP_MIN_PESOS,
+        maxPesos: env.TOPUP_MAX_PESOS,
+        stepPesos: env.TOPUP_STEP_PESOS,
+        expiryMinutes: env.TOPUP_EXPIRY_MINUTES,
+      },
+      cashout: {
+        minHoney: env.CASHOUT_MIN_HONEY,
+        centavosPerHoney: env.CASHOUT_CENTAVOS_PER_HONEY,
+        saturdayCutoff: env.CASHOUT_CUTOFF_SATURDAY,
+      },
+      bookings: {
+        cancelWindowHours: env.CANCEL_WINDOW_HOURS,
+        autoCompleteAfterHours: env.AUTO_COMPLETE_AFTER_HOURS,
+      },
+      referralRewardPoints: env.REFERRAL_REWARD_POINTS,
+      rosterStrongMatchScore: env.ROSTER_STRONG_MATCH_SCORE,
+    },
+  } as const;
+}
+
+/** Reads and validates settings. Throws a ConfigError listing every problem at once. */
+export function loadConfig(source: NodeJS.ProcessEnv = process.env): Config {
+  const parsed = envSchema.safeParse(source);
+  if (!parsed.success) {
+    throw new ConfigError(`Invalid configuration:\n${z.prettifyError(parsed.error)}`);
+  }
+  return toConfig(parsed.data);
+}

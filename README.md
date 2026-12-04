@@ -1,0 +1,47 @@
+# SkillHive 2.0
+
+Learn from fellow students. Teach what you know.
+
+SkillHive 2.0 rebuilds SkillHive on MongoDB, runs payments through an in-app currency (Honey) topped up
+with GCash, pays tutors every Sunday, and replaces the PHP admin with a Windows app.
+The build follows [docs/BUILD_PLAN.md](docs/BUILD_PLAN.md) phase by phase.
+
+| Folder | What it is |
+| --- | --- |
+| `lib/`, `android/`, `ios/`, `windows/` | SkillHive app for learners and tutors (Flutter: Android, iOS, Windows) |
+| `admin_app/` | SkillHive Admin (Flutter: Windows) |
+| `packages/skillhive_core/` | Shared design system (colours, fonts, hexagon avatars); API client and models later |
+| `backend/` | SkillHive API (Node 24, TypeScript, Express 5, MongoDB) |
+| `docs/` | Build plan; setup guide later |
+
+## Requirements
+
+- Node 24 and npm
+- Flutter 3.47 (Dart 3.13); Visual Studio with "Desktop development with C++" for Windows builds;
+  the Android SDK with licences accepted (`flutter doctor --android-licenses`) for Android builds
+- MongoDB 8 running as a replica set, for local development of the API (tests need nothing installed)
+
+## Backend
+
+```sh
+cd backend
+npm install
+cp .env.example .env    # then fill in MONGODB_URI and JWT_ACCESS_SECRET
+npm run dev             # API on http://127.0.0.1:4000, health check at /health
+npm run check           # typecheck + lint + tests
+```
+
+Tests start their own in-memory MongoDB replica set, so `npm test` works without a database.
+Run them with `npm test`, not `npx vitest`: the npm script fixes a Windows drive-letter quirk.
+
+## Apps
+
+```sh
+flutter run -d windows                 # SkillHive app (from the repo root)
+cd admin_app && flutter run -d windows # SkillHive Admin
+flutter test                           # in the root, admin_app/ or packages/skillhive_core/
+```
+
+## Never commit
+
+`.env` files, `backend/uploads/`, and `backend/.local/` (the v1 SQL dump, which holds plaintext passwords).

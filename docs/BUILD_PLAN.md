@@ -1,0 +1,337 @@
+# SkillHive 2.0 — Build Plan
+
+Source: *SkillHive 2.0 Upgrade Proposal* (PDF in repo root, and the Claude doc of the same name, Dec 4, 2026).
+This plan turns that proposal into ordered, testable work. Where the proposal is silent, a default is chosen
+and listed under **New questions** so you can overrule it.
+
+---
+
+## 1. Starting point
+
+| Fact | Consequence |
+| --- | --- |
+| This repo (`SkillHive3.0`) is empty apart from the proposal PDF. | Greenfield build; nothing to migrate in place. |
+| v1 lives at `github.com/carlkitt/SkillHive` (public). The MySQL dump is `database file/skillhivedb latest.sql` (66 KB, all 32 tables, plaintext passwords). | The importer reads that file. **The dump never gets committed here**; it goes in a git-ignored `backend/.local/`. |
+| v1 assets worth keeping: `assets/images/` (logo, skillhive_logo, shop_items, vouchers, profile_icons). | Copied into `assets/` in Phase 0. |
+| `c:\ariel\skillhive2.1` is a different, later project (topic pools, voting) on Express 4 + Mongo + Riverpod 3. | Reference only for patterns that already work on this PC: dio refresh interceptor, secure storage, Riverpod 3 notifiers, `mongodb-memory-server` tests, vendored icon font. |
+| This PC has Node 24.19, Flutter 3.47.2 / Dart 3.13.2, Visual Studio 2026 (C++), Android SDK 37. No Docker, no local MongoDB, no Mac. | Unlike the proposal's caveat, **both Flutter apps can be compiled and tested here** on Windows. Android needs `flutter doctor --android-licenses` once. iOS builds need a Mac (see risks). |
+
+**Do today (outside this repo):** regenerate the PayMongo secret key exposed in the v1 repo, and make
+`carlkitt/SkillHive` private until 2.0 replaces it.
+
+---
+
+## 2. Decisions
+
+### Adopted from the proposal (all are server settings, changeable without code)
+
+| Setting | Value |
+| --- | --- |
+| Top-up rate | ₱100 = 95 Honey; ₱20–₱5,000 in ₱20 steps (₱20 → 19 Honey) |
+| Cash-out rate / minimum | 1 Honey = ₱1.00; minimum 100 Honey; tutors only |
+| Payout cutoff | Requests by Saturday 11:59 PM (Asia/Manila) are paid that Sunday; later ones roll a week |
+| Vouchers | Funded by SkillHive: learner pays less, tutor earns full price |
+| Learner cancellation | Full Honey refund ≥ 24 h before start; not offered after that |
+| Fee on tutor earnings | None (income = 5% top-up margin) |
+| Top-up expiry | 30 minutes awaiting GCash → expired |
+| Video | LiveKit Cloud under our own Flutter call screen (self-hosting LiveKit needs open UDP ports on your router; Tailscale Funnel only carries HTTPS) |
+| Old data | Import the v1 SQL dump; demo seed for development |
+| Desktop | Windows for both apps |
+
+### Questions found while planning
+
+Bold = decided by you (Dec 4, 2026). The rest are defaults that get built unless you say otherwise.
+
+| # | Question | Decision |
+| --- | --- | --- |
+| Q1 | Alerts when the app is **closed** (needs Firebase Cloud Messaging). | **Later**, after 2.0 ships. Until then, Socket.IO alerts reach the app while it's open. |
+| Q2 | Tutor never presses **Go live**. | **Yes:** at slot end, the slot is cancelled and every learner is refunded automatically. |
+| Q3 | Tutor goes live but never presses **End**. | **Yes:** auto-completed 2 h after the slot's end time; Honey released to the tutor. |
+| Q4 | Can a tutor cash out Honey they **topped up** (not earned)? | **No:** only earned Honey is cashable (`wallet.cashable`); spending uses non-earned Honey first. |
+| Q5 | Voucher on a refunded booking. | Default: returned to the learner's inventory. |
+| Q6 | Referral code reward. | Default: recorded on the account; reward is a setting, default 0 points. |
+| Q7 | "Unmute him" in calls: LiveKit can't force-unmute someone's mic (privacy). | Default: tutor taps → learner gets an "Unmute?" prompt. |
+| Q8 | iOS needs a Mac + Apple developer account; iOS screen sharing needs a broadcast extension. | **Yes:** ship Android + Windows; keep iOS code compiling, ship iOS when a Mac is available. |
+| Q9 | Where the API, database and uploads run. | **Your own PC as the server, reached through Tailscale, with MongoDB on that PC** (§3). |
+| Q10 | Admin accounts: one role or several? | Default: one `admin` role; every admin action written to `auditLogs`. |
+| Q11 | Admin API reachable **only inside your tailnet** (each admin PC runs Tailscale). | Default: yes (§3). |
+| Q12 | Is the server a separate PC or this one, and which OS? | **A separate PC.** OS assumed Windows 10/11 (setup scripts are written for it); development happens on this PC. |
+
+---
+
+## 3. Hosting: your PC + Tailscale
+
+| Piece | How it runs on the server PC |
+| --- | --- |
+| MongoDB | MongoDB Community 8 as a Windows service, as a **single-node replica set** (`replSetName: rs0`; transactions need it), bound to `127.0.0.1`, auth on. Never reachable from the network. |
+| API | Node 24 as a Windows service (NSSM, auto-start on boot) with two local listeners: public `127.0.0.1:4000`, admin `127.0.0.1:4001`. |
+| Public access | **Tailscale Funnel** on 443 → `127.0.0.1:4000`. Gives `https://<pc-name>.<tailnet>.ts.net` with a valid certificate, so students' phones need no Tailscale and PayMongo can reach the webhook. Socket.IO runs over the same URL. |
+| Admin access | **Tailscale Serve** (tailnet-only) on 8443 → `127.0.0.1:4001`. Admin routes and admin sockets exist only on this listener, so the admin API can't be reached from the internet at all. |
+| Uploads | A folder on the server's disk (e.g. `D:\SkillHive\uploads`), set in `.env`; images resized on upload. |
+| Video | LiveKit Cloud (media doesn't pass through your PC or Funnel). |
+| Backups | Nightly `mongodump` + copy of the uploads folder to a second drive or cloud folder (Task Scheduler), 14 days kept. |
+| Dev vs prod | Development never touches the server's database: tests use in-memory MongoDB; local dev uses MongoDB on this PC (`skillhive_dev`). |
+
+The apps' API URL is a build setting (`--dart-define=API_URL=…`), so renaming the PC or moving to your own
+domain later needs a rebuild, not code changes.
+
+---
+
+## 4. Architecture and repository layout
+
+```
+SkillHive3.0/
+├── lib/  android/  ios/  windows/  assets/  pubspec.yaml   SkillHive app (Flutter: Android, iOS, Windows)
+├── admin_app/                                             Admin app (Flutter: Windows)
+├── packages/skillhive_core/                               Shared Dart: theme, fonts, hex avatar, Honey widgets,
+│                                                          API client (dio + token refresh), models, socket client
+├── backend/
+│   ├── src/config        env + business settings, validated with zod at startup (fails fast)
+│   ├── src/db            one Mongoose connection; transaction helper
+│   ├── src/models        26 Mongoose schemas
+│   ├── src/modules       auth, users, registrations, catalog, tutor, bookings, cart, wallet,
+│   │                     payments, cashouts, chat, notifications, gamification, reviews, live, admin
+│   ├── src/realtime      Socket.IO server, auth, rooms, emit helpers
+│   ├── src/jobs          top-up expiry/reconcile, reminders, slot auto-close, Sunday summary
+│   ├── src/scripts       seed, import-mysql, paymongo-webhook-setup, create-admin
+│   ├── deploy/windows/   server PC setup: mongod.cfg (replica set), NSSM service install,
+│   │                     Tailscale Funnel/Serve commands, nightly backup task
+│   ├── uploads/          avatars/, ids/, receipts/ in dev (git-ignored; paths stored in MongoDB)
+│   ├── .local/           v1 SQL dump for the importer (git-ignored)
+│   └── test/             unit + integration (real mongod via mongodb-memory-server replica set)
+└── docs/                 this plan, setup guide, API notes
+```
+
+Changes from the proposal's layout: `packages/skillhive_core` is added, so both apps share the design system
+and API client and can't drift apart; `docker-compose.yml` is replaced by `backend/deploy/windows/`, because
+the server is your PC (§3).
+
+Request flow: SkillHive app → `https://<pc-name>.<tailnet>.ts.net/api/v1` (Funnel) with a 15-min access token →
+role check → zod validation → service → Mongoose. Admin app → the tailnet-only listener on port 8443, which
+serves `/api/v1/auth/*` and `/api/v1/admin/*`. Only the API talks to MongoDB, PayMongo and LiveKit's server
+API, and only the API holds keys.
+
+---
+
+## 5. Stack
+
+| Part | Choice |
+| --- | --- |
+| API | Node 24, TypeScript 6.0 (strict; 7.0 once typescript-eslint supports it), Express 5.3, Mongoose 9, Zod 4, jsonwebtoken, bcryptjs, helmet, cors, express-rate-limit, pino, multer, sharp (image resize), socket.io 4, livekit-server-sdk, croner (jobs), pdfkit + csv-stringify (reports) |
+| API docs | OpenAPI generated from the zod schemas, served at `/api/v1/docs` |
+| Tests | Vitest 5 + supertest + `MongoMemoryReplSet` (transactions need a replica set); started through `scripts/vitest.mjs`, which fixes the Windows `c:`/`C:` drive-letter clash that otherwise breaks every suite |
+| Database | MongoDB Community 8 on the server PC, single-node replica set; the same setup on this PC for development |
+| Hosting | Your PC: API as a Windows service (NSSM), Tailscale Funnel (public) + Serve (admin, tailnet-only) |
+| Flutter | Flutter 3.47 / Dart 3.13, Riverpod 3, go_router, dio, flutter_secure_storage, socket_io_client, livekit_client, url_launcher, app_links (`skillhive://`), image_picker / file_picker, intl |
+| Admin extras | fl_chart, data_table_2, local_notifier (Windows toasts), file_picker. Not window_manager: from 0.6 it compiles 366 C++ files through a native-assets hook on every build and test; the minimum window size is set in the Windows runner instead (Phase 9) |
+| Fonts / icons | Bricolage Grotesque (titles, numbers) + Figtree (body), bundled TTFs; Lucide icons (vendored font if the package won't compile on 3.47, as happened with Phosphor in 2.1) |
+| Colours | Honey `#F7A21B`, Propolis `#22180F`, Lavender `#6E5BD8`, Pollen `#FFE07A`, Cloud `#F4F4F8`, GCash blue `#0A6CFF` (top-up button only); dark mode from the same tokens |
+
+---
+
+## 6. Data model (26 collections)
+
+| Collection | Key fields | Key indexes / rules |
+| --- | --- | --- |
+| `users` | studentId, username, passwordHash, name, email, college, course, year, roles[learner, tutor, admin], beeType, status, avatarPath, equipped{border,badge}, wallet{balance, cashable, cashoutHeld}, points, xp, level, tutorProfile{bio, skills, categories, ratingAvg, ratingCount, sessionsDone, gcash{number,name}}, referral{code, referredBy}, tokenVersion | unique username, studentId, referral.code; balances `min: 0` |
+| `registrations` | form fields, passwordHash, idPhotoPath, rosterMatches[{rosterId, score, reasons}], bestScore, status, reviewNote, batch | status + createdAt |
+| `rosterStudents` | studentId, name, course, year, college, active | unique studentId; text on name |
+| `reconciliationLogs` | registration, roster entry, action, score, admin | |
+| `approvalBatches` | admin, registrations[], usersCreated[], undoneAt | last batch is undoable while its users have no activity |
+| `auditLogs` | admin, action, target, before/after, ip | createdAt |
+| `categories` | name, icon, color, sortOrder, active | |
+| `featuredTutors` | category, tutor, sortOrder | auto-pick (rating × sessions) when none set |
+| `sessions` | tutor, category, title, description, skills[], priceHoney, ratingAvg, ratingCount, completedCount, active | text index on title/description/skills |
+| `slots` | session, tutor, startsAt, endsAt, topic, capacity, bookedCount, status(scheduled/live/completed/cancelled), roomName, liveStartedAt, endedAt, reminderSentAt | tutor + startsAt (overlap check); `bookedCount ≤ capacity` enforced in the update filter |
+| `bookings` | learner, slot, session, tutor, status(confirmed/completed/declined/cancelled), priceHoney, discountHoney, paidHoney, voucher{item, code}, escrow(held/released/refunded) | unique (slot, learner) for active bookings |
+| `payments` | user, reference `TU-YYYYMMDD-XXXX`, pesoCentavos, honey, status(awaiting_gcash/honey_added/failed/expired), paymongo{intentId, paymentId}, checkoutUrl, expiresAt | unique reference, unique paymongo.intentId |
+| `honeyTransactions` | user, type, amount (signed), balanceAfter, ref{kind,id}, idempotencyKey, note, admin | unique idempotencyKey; user + createdAt |
+| `cashouts` | tutor, honey, pesoCentavos, gcash{number,name}, payoutDate, status(requested/paid/rejected), gcashReference, receiptPath, rejectReason, paidBy | status + payoutDate |
+| `carts` | user, items[{slot, voucherItem}] | unique user |
+| `reviews` | booking, session, tutor, learner, rating, comment, helpful[userIds] | unique booking |
+| `conversations` | type(direct/support), participants[], lastMessage, unread{userId: n} | participants |
+| `messages` | conversation, sender, kind(text/session_request/system), body, sessionRequest{topic, preferredTime, status}, clientId, readBy[] | conversation + createdAt; unique (sender, clientId) for safe retries |
+| `notifications` | user, type, title, body, data, readAt | user + createdAt |
+| `shopItems` | kind(border/badge/voucher), name, image, pricePoints, minLevel, voucher{percent or honey}, active | |
+| `inventoryItems` | owner, item, status(owned/used), usedOn | owner + status |
+| `missions` | key, title, period(daily/weekly), event, target, rewardPoints, rewardXp, active | |
+| `missionProgress` | user, mission, periodKey, count, completedAt, claimedAt | unique (user, mission, periodKey) |
+| `pointsLedger` | user, delta, reason, ref, balanceAfter | user + createdAt (feeds the monthly leaderboard) |
+| `refreshTokens` | user, tokenHash, family, expiresAt, revokedAt, replacedBy | TTL on expiresAt |
+| `webhookEvents` | eventId, type, processedAt | unique eventId |
+
+A system user **"SkillHive"** (role `system`) holds the treasury side of the ledger (voucher subsidies,
+top-up margin), so reports can reconcile pesos received against Honey issued.
+
+---
+
+## 7. Money rules (the part that must never break)
+
+1. Honey is a whole number. Pesos are stored as integer centavos.
+2. Only `walletService` changes balances. Every change runs in a MongoDB transaction that also writes a
+   `honeyTransactions` line with `balanceAfter`.
+3. Debits are conditional (`wallet.balance >= amount` in the update filter). No match → transaction aborts
+   → "You need N more Honey" with a top-up button.
+4. **Top-up credited exactly once:** status guard `awaiting_gcash → honey_added`, plus unique
+   `webhookEvents.eventId`, plus unique ledger key `topup:<paymentId>`. Webhook, reconcile job and the app's
+   "check status" call all go through the same function.
+5. **Booking = seat + Honey in one transaction:** increment `bookedCount` only if below capacity and the slot
+   is still scheduled in the future → mark voucher used → debit learner → create booking with `escrow: held`.
+   Any failure rolls all of it back.
+6. **Escrow:** completed → tutor gets full `priceHoney` (learner's `paidHoney` + treasury's `discountHoney`),
+   added to `balance` and `cashable`. Declined/cancelled → learner gets `paidHoney` back, voucher returned,
+   seat freed.
+7. **Cash-out:** request moves Honey from `balance`/`cashable` to `cashoutHeld`. Paid → held cleared, ledger
+   line with GCash reference. Rejected → Honey returned with the reason.
+8. **Payout date (Asia/Manila):** Mon–Sat request → that week's Sunday; Sunday request → next Sunday.
+   "Mark as paid" is enabled from the payout date onward (late ones show as overdue).
+9. Admin balance adjustments require a reason and write both an audit log and a ledger line.
+10. A ledger audit (admin endpoint + nightly job) recomputes every wallet from its ledger and flags drift.
+
+### PayMongo GCash flow
+1. `POST /wallet/topups {pesos}` → validate amount → create `payments` row → PayMongo: create Payment Intent
+   (amount in centavos, `payment_method_allowed: ["gcash"]`) → create `gcash` Payment Method → attach with
+   `return_url = <API>/pay/return?ref=…` → return `{reference, checkoutUrl}`.
+2. App opens `checkoutUrl` (Windows: system browser). Test mode shows Authorize / Fail.
+3. `POST /webhooks/paymongo` at the Funnel URL (raw body): verify `Paymongo-Signature` (HMAC-SHA256 of `t.rawBody`, `te` in test,
+   `li` in live) → record event → on `payment.paid` credit per rule 4; on `payment.failed` mark failed.
+4. Socket `wallet:updated` + notification. `/pay/return` shows a short page that reopens `skillhive://wallet`.
+5. Reconcile job asks PayMongo about top-ups awaiting > 2 min; expiry job expires them after 30 min.
+   Local development works without a public URL because of this job.
+
+---
+
+## 8. API surface (`/api/v1`)
+
+| Module | Endpoints |
+| --- | --- |
+| auth | `POST /auth/register` (multipart, optional ID photo) · `GET /auth/registration-status` · `POST /auth/login` · `POST /auth/refresh` · `POST /auth/logout` · `POST /auth/change-password` |
+| me | `GET/PATCH /me` · `POST /me/avatar` · `POST /me/apply-tutor` · `GET /users/lookup?q=` (add friend by ID, username or name; public fields only) |
+| catalog | `GET /categories` · `GET /categories/:id/sessions` · `GET /featured-tutors` · `GET /search?q=` · `GET /sessions/:id` · `GET /sessions/:id/slots` · `GET /sessions/:id/reviews` · `GET /tutors/:id` |
+| tutor | `GET /tutor/summary` (cashable, incoming, next payout) · `POST/PATCH /tutor/sessions` · `POST /tutor/sessions/:id/slots` (overlap check) · `PATCH /tutor/slots/:id` · `POST /tutor/slots/:id/cancel` · `GET /tutor/slots/:id/bookings` · `POST /tutor/bookings/:id/decline` |
+| bookings | `POST /bookings` · `GET /bookings?when=upcoming\|past` · `POST /bookings/:id/cancel` · `POST /bookings/:id/review` · `POST /reviews/:id/helpful` |
+| cart | `GET /cart` · `POST /cart/items` · `PATCH/DELETE /cart/items/:id` · `POST /cart/checkout` (all-or-nothing; failures listed per item) |
+| wallet | `GET /wallet` · `GET /wallet/transactions` · `POST /wallet/topups` · `GET /wallet/topups/:ref` (re-checks PayMongo if still awaiting) |
+| cash-outs | `GET/PUT /cashouts/account` · `POST /cashouts` · `GET /cashouts` |
+| chat | `GET /conversations` · `POST /conversations` (direct or support) · `GET/POST /conversations/:id/messages` · `POST /conversations/:id/read` · `POST /messages/:id/session-request` (accept/decline) |
+| notifications | `GET /notifications` · `POST /notifications/:id/read` · `POST /notifications/read-all` |
+| gamification | `GET /missions` · `POST /missions/:id/claim` · `GET /points/history` · `GET /shop` · `POST /shop/:id/buy` · `GET /inventory` · `POST /inventory/:id/equip` · `GET /leaderboard?board=hive\|hall&role=&college=&sort=` |
+| live | `POST /slots/:id/live/start` · `POST /slots/:id/live/token` (tutor, or learner with a confirmed booking, only while live) · `POST /slots/:id/live/end` |
+| files | `GET /files/avatars/:name` (signed-in users) · `GET /files/ids/:name` and `/files/receipts/:name` (admin, or the owning tutor for receipts) |
+| admin (tailnet-only listener) | `dashboard` · `registrations` (+ approve, reject, link, bulk-approve ≥ 85, undo-batch) · `roster` (+ CSV import, template) · `tutor-applications` · `users` (+ status, honey-adjust) · `sessions/live` (+ end) · `topups` · `cashouts` (+ mark-paid with receipt, reject) · `reports/:kind?format=csv\|pdf&from&to` · `analytics/*` · `announcements` · `catalog/*` (categories, shop items, vouchers, featured, missions) · `support/*` · `ledger-audit` |
+| outside `/api/v1` | `POST /webhooks/paymongo` · `GET /pay/return` · `GET /health` |
+
+Every private route has auth + role middleware; a test walks the route table and fails if one doesn't.
+Every list query is scoped to its owner (fixes the v1 "read any chat" bug). Errors use one shape:
+`{ "error": { "code", "message", "details" } }`.
+
+### Realtime (Socket.IO, token checked on connect)
+Rooms: `user:<id>` (every device), `conv:<id>`, `slot:<id>`, `admins`.
+Events: `message:new` · `message:read` · `typing` · `presence` · `notification:new` · `wallet:updated` ·
+`topup:updated` · `slot:live` · `slot:ended` · `cashout:new` (admins) · `support:new` (admins).
+Messages are saved first, then emitted; the client sends a `clientId` so retries never duplicate.
+
+### Jobs (single API instance; Asia/Manila)
+| Job | When | Does |
+| --- | --- | --- |
+| Top-up reconcile / expiry | every minute | ask PayMongo about awaiting top-ups; expire after 30 min |
+| Session reminders | every minute | notify booked learners and tutor 15 min before start |
+| Slot auto-close | every 5 min | Q2 / Q3 rules |
+| Sunday cash-out summary | Sun 07:00 | notify admins: count, total pesos, list |
+| Ledger audit | daily 03:00 | flag wallet ≠ ledger drift |
+| Token cleanup | daily | remove expired refresh tokens |
+
+Mission periods and the monthly leaderboard use date keys, so they need no reset job.
+
+---
+
+## 9. Screens
+
+**SkillHive app** (phone: bottom bar; Windows ≥ 840 px: side rail with Honey balance, two-pane chat and sessions):
+login (with sign-up status check, guest browse) · 3-step sign-up (+ ID photo, referral) · home (honeycomb
+categories, featured tutors, mission bee) · category · search · session page (real slots, seats left) ·
+checkout sheet · booking confirmed · HiveCart · my bookings (upcoming/past, join, cancel, review) · Honey wallet
+(packs, custom amount, history) · top-up pending/return · HiveChat list + thread (typing, receipts, online dot,
+session-request cards) · add friend · notifications · leaderboard (Hive / Hall of Fame, pinned own rank) ·
+profile + missions · shop · inventory (equip) · apply as tutor · tutor home "Your hive" · create session
+(details → slots) · slot bookings · cash-out + history · live call (learner and tutor views, screen share,
+raise hand, chat) · settings (dark mode, password, log out).
+
+**Admin app** (Windows): login · dashboard · registrations · enrolled students · tutor applications · users ·
+sessions (live rooms) · top-ups · cash-outs · reports · analytics · notifications · catalog · support inbox.
+Cash-out alerts arrive as a Windows toast, an in-app pop-up and a red count.
+
+---
+
+## 10. Build phases
+
+Each phase ends with the exit check passing; commit at the end of each phase.
+
+| Phase | Work | Exit check |
+| --- | --- | --- |
+| **0. Set-up** | `.gitignore` (env, uploads, `.local`, build); backend scaffold (TS strict, Express 5, ESLint, vitest); `flutter create` app at root (android, ios, windows) and `admin_app/` (windows); `packages/skillhive_core` with tokens + fonts; copy v1 assets; v1 dump to `backend/.local/`; `.env.example`; accept Android licences | `npm test` green; both apps open a placeholder window with `flutter run -d windows` |
+| **1. Backend foundation** | config validation, DB + transaction helper, error handler, rate limits, pino logging; auth (bcrypt, 15-min access, rotating 30-day refresh with reuse detection); users + public field projection; registrations with roster match (port v1 `compare_registrations` weights; ≥ 85 requires a student-ID match); uploads (type/size checks, random names); audit log; Socket.IO auth; `create-admin` script | tests: login/refresh/reuse/revoke; register → status check; no password hash in any response; route-table auth test |
+| **2. Catalog and tutor tools** | categories, featured (manual + auto), sessions, slots with real dates and overlap check, search, tutor profile | tests: overlap rejected; search finds by title, skill, tutor |
+| **3. Honey wallet** | wallet service + ledger; PayMongo client; top-ups; webhook with signature check; reconcile + expiry jobs; `/pay/return`; cash-out account, requests, Manila payout-date logic; admin adjust; ledger audit | tests: duplicate webhook credits once; bad signature rejected; late webhook → reconcile credits; ₱20 → 19 Honey; cash-out below 100 rejected; payout date for every weekday; reject returns Honey. Manual: a real PayMongo test-mode GCash top-up end to end through a Tailscale Funnel URL |
+| **4. Bookings and HiveCart** | book (rule 5), vouchers, cart checkout, learner cancel (≥ 24 h), tutor decline / cancel slot, completion + escrow release, auto-close job, reminders | tests: 10 parallel bookings for 3 seats → exactly 3 succeed, balances right; voucher can't be used twice; refunds restore Honey, voucher and seat; completion pays full price |
+| **5. Social and gamification** | conversations, messages, read receipts, typing, presence, support conversations; notifications; missions from server events; claim; points ledger; shop purchase (points + level in one step); equip; XP and levels; leaderboard; reviews (completed bookings only) with averages | tests: non-participant can't read a chat; buying with too few points or too low a level fails cleanly; mission claim is one-time; second review on a booking rejected |
+| **6. Live sessions** | LiveKit tokens with per-role grants, go live / end, room per slot, admin participant list and force end | tests: learner without booking gets 403; token only while live; end releases escrow |
+| **7. Admin API** | admin listener (port 4001) with its own Socket.IO; dashboard counts, registrations bulk approve + undo, roster CSV import, users, top-ups, cash-outs (mark paid with receipt), reports (CSV, PDF), analytics, announcements, catalog CRUD, support | tests: admin routes don't exist on the public listener (404); non-admin gets 403 on every admin route; undo batch; mark-paid stores reference and notifies the tutor |
+| **8. Data** | demo seed (categories, tutors, sessions, slots, shop items, missions, roster, admin); MySQL importer: parse the dump, map the three v1 IDs to one ObjectId, hash plaintext passwords, set "must reset password", convert "Monday 09:00-10:00" slots to dated slots, dry-run report | importer runs on the real v1 dump with a count report per table and no errors |
+| **9. Admin app** | sidebar shell, login, the 13 pages, live toasts, CSV/PDF export, Windows build | `flutter build windows` succeeds; a full Sunday walk-through: tutor requests → admin toast → mark paid → tutor notified |
+| **10. SkillHive app** | design system widgets, auth + secure storage, every screen in §9, wallet + GCash deep link, socket client, LiveKit call screen, responsive desktop layouts | Android APK + Windows build run against the deployed test API; a learner tops up, books, chats, joins a live call; a tutor goes live, ends, cashes out |
+| **11. Deploy and handover** | server PC scripts in `backend/deploy/windows/` (MongoDB service + replica set + auth, API service via NSSM, Funnel on 443 and Serve on 8443, nightly backup task); production `.env`; import v1 data; `paymongo-webhook-setup` against the Funnel URL; LiveKit Cloud keys; Windows installers for both apps (MSIX or Inno Setup) pointed at the right URLs; signed Android APK; setup guide in `docs/` | the server PC is set up from the guide alone; a restore from last night's backup works; the full test-mode flow passes from a phone on mobile data |
+| **Later** | Firebase Cloud Messaging for alerts while the app is closed (Q1); iOS build and screen share (Q8) | — |
+
+Phases 1–8 are the proposal's steps 1–2 (backend and data); 9, 10 and 11 are its steps 3, 4 and 5.
+Phases 9 and 10 can overlap once Phase 7's API is stable.
+
+**Progress** (branch `skillhive-2.0-build`)
+
+| Phase | Status |
+| --- | --- |
+| 0. Set-up | Done Dec 4, 2026: backend check green (13 tests, incl. transactions on a real replica set); both apps analyze clean, tests pass, build and launch on Windows. Android licences still to accept. |
+
+---
+
+## 11. Testing approach
+
+- **Unit:** rate math, payout dates (every weekday, around midnight Manila), roster match score, level thresholds.
+- **Integration:** supertest against a real `mongod` replica set started by `mongodb-memory-server`
+  (transactions included), one fresh database per test file.
+- **Concurrency:** parallel requests for the last seat, a double webhook, double cash-out, double mission claim.
+- **Security:** route-table auth test, owner-scoping tests per module, no secrets or hashes in any response.
+- **Flutter:** widget tests for checkout, wallet, cash-out and registrations; `flutter analyze` clean; manual
+  end-to-end checklist in PayMongo test mode before each release.
+
+---
+
+## 12. What you set up (needed by the phase shown)
+
+| Item | Needed by |
+| --- | --- |
+| Regenerate the exposed PayMongo key; make the v1 repo private | now |
+| `flutter doctor --android-licenses` | Phase 0 |
+| MongoDB Community Server on this PC, for development (tests need nothing installed) | Phase 1 |
+| PayMongo test keys; payout account in the PayMongo dashboard | Phase 3 |
+| Tailscale on the machine that runs the API, with MagicDNS, HTTPS certificates and Funnel turned on in the tailnet's settings and policy | Phase 3 manual test |
+| LiveKit Cloud project (URL, API key, secret) | Phase 6 |
+| Tailscale on every admin PC, signed in to your tailnet | Phase 9 |
+| Server PC: always on (sleep off), Node 24, MongoDB Community, Tailscale; a second drive or cloud folder for backups | Phase 11 |
+| A Mac + Apple developer account, if iOS ships | later |
+
+---
+
+## 13. Risks
+
+| Risk | Mitigation |
+| --- | --- |
+| PayMongo GCash details differ from the docs in practice (redirect, webhook payloads) | Build Phase 3 against test mode first; keep the reconcile job as a safety net |
+| Money bugs from concurrent requests | All money paths in transactions with conditional updates; concurrency tests in CI |
+| Screen sharing on Android needs a foreground-service setup; on iOS a broadcast extension | Windows and Android first; iOS screen share deferred (Q8) |
+| `livekit_client` or other packages lag behind Flutter 3.47 | Pin versions in Phase 0 with a compile smoke test; vendor or swap a package that fails, as with Phosphor in 2.1 |
+| Imported v1 data is inconsistent (three ID schemes, "7 booked of 3" slots) | Importer dry-run report; clamp or flag bad rows instead of failing |
+| Server PC off, asleep or offline (power, ISP) → app and webhooks down | Sleep off, services start on boot, a UPS if possible; the reconcile job credits top-ups paid while the server was down |
+| Disk failure on the server PC | Nightly database + uploads backups to a second drive or cloud folder, with a tested restore step in the setup guide |
+| Funnel traffic is relayed by Tailscale with no guaranteed bandwidth | Fine for API and chat; video goes through LiveKit Cloud, not Funnel; images resized on upload |
+| App closed → no alerts until FCM is added (Q1) | Missed notifications show in the app's list on next open |
