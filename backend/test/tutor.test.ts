@@ -1,6 +1,8 @@
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Slot } from '../src/models/slot.js';
+import { User } from '../src/models/user.js';
+import { seatLimitFor } from '../src/modules/tutor/rules.js';
 import { setupTestApp, type TestHarness } from './helpers/app.js';
 import {
   bearer,
@@ -13,8 +15,8 @@ import {
 } from './helpers/factories.js';
 
 let t: TestHarness;
-let maria: string; // tutor
-let jorge: string; // another tutor
+let maria: string; // tutor, level 3 (up to 5 seats per slot)
+let jorge: string; // another tutor, level 1 (up to 2 seats)
 let learner: string;
 let categoryId: string;
 let javaId: string;
@@ -23,7 +25,7 @@ let sqlId: string;
 beforeAll(async () => {
   t = await setupTestApp();
   categoryId = String((await createTestCategory({ name: 'Programming' }))._id);
-  await createTestTutor(t.deps, { username: 'tt.maria', fullName: 'Maria Santos' });
+  await createTestTutor(t.deps, { username: 'tt.maria', fullName: 'Maria Santos', extra: { level: 3 } });
   await createTestTutor(t.deps, { username: 'tt.jorge', fullName: 'Jorge Mirano' });
   await createTestUser(t.deps, { username: 'tt.learner' });
   maria = (await loginAs(t.app, 'tt.maria')).accessToken;
@@ -262,5 +264,96 @@ describe('changing and cancelling slots', () => {
     const fresh = (await loginAs(t.app, 'tt.maria')).accessToken;
     const later = await as(fresh).get('/tutor/slots?when=past');
     expect((later.body as { items: unknown[] }).items.length).toBeGreaterThan((past.body as { items: unknown[] }).items.length);
+  });
+});
+
+describe('seats per slot grow with the tutor’s level', () => {
+  let jorgeNow: string; // fresh tokens: the schedule test above moved the clock past the old ones
+  let learnerNow: string;
+  let cppId: string;
+  const setJorgeLevel = (level: number) => User.updateOne({ username: 'tt.jorge' }, { $set: { level } });
+  const addCppSlot = (days: number, hour: number, capacity: number) =>
+    as(jorgeNow).post(`/tutor/sessions/${cppId}/slots`, {
+      slots: [{ startsAt: day(days, hour), endsAt: day(days, hour + 1), capacity }],
+    });
+
+  beforeAll(async () => {
+    jorgeNow = (await loginAs(t.app, 'tt.jorge')).accessToken;
+    learnerNow = (await loginAs(t.app, 'tt.learner')).accessToken;
+    const res = await as(jorgeNow).post('/tutor/sessions', session({ title: 'C++ Classes' }));
+    cppId = (res.body as { session: { id: string } }).session.id;
+  });
+
+  it('shows the tutor their limit and what the next level unlocks', async () => {
+    const res = await as(jorgeNow).get('/tutor/limits');
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({
+      seats: { level: 1, maxSeatsPerSlot: 2, next: { level: 3, maxSeatsPerSlot: 5 } },
+      seatTiers: [
+        { fromLevel: 1, maxSeats: 2 },
+        { fromLevel: 3, maxSeats: 5 },
+        { fromLevel: 5, maxSeats: 10 },
+        { fromLevel: 7, maxSeats: 20 },
+      ],
+      slot: { minMinutes: 15, maxMinutes: 240 },
+    });
+    expect((await as(learnerNow).get('/tutor/limits')).status).toBe(403);
+  });
+
+  it('a level 1 tutor opens up to 2 seats, and a batch asking for more saves nothing', async () => {
+    const res = await as(jorgeNow).post(`/tutor/sessions/${cppId}/slots`, {
+      slots: [
+        { startsAt: day(10, 1), endsAt: day(10, 2), capacity: 2 },
+        { startsAt: day(10, 3), endsAt: day(10, 4), capacity: 3 },
+      ],
+    });
+    expect(res.status).toBe(400);
+    expect((res.body as ErrorBody).error).toMatchObject({
+      code: 'seats_above_level_limit',
+      message: 'At level 1 you can open up to 2 seats per slot. Reach level 3 to open up to 5.',
+      details: { index: 1, level: 1, maxSeatsPerSlot: 2, next: { level: 3, maxSeatsPerSlot: 5 } },
+    });
+    expect(await Slot.countDocuments({ session: cppId })).toBe(0);
+
+    expect((await addCppSlot(10, 1, 2)).status).toBe(201);
+  });
+
+  it('levelling up unlocks more seats, up to the top tier', async () => {
+    await setJorgeLevel(4);
+    expect((await addCppSlot(11, 1, 5)).status).toBe(201);
+    expect(errorCode(await addCppSlot(11, 3, 6))).toBe('seats_above_level_limit');
+
+    await setJorgeLevel(8);
+    expect((await as(jorgeNow).get('/tutor/limits')).body).toMatchObject({ seats: { level: 8, maxSeatsPerSlot: 20, next: null } });
+    expect((await addCppSlot(11, 3, 20)).status).toBe(201);
+    const tooBig = await addCppSlot(11, 5, 21);
+    expect((tooBig.body as ErrorBody).error).toMatchObject({
+      code: 'seats_above_level_limit',
+      message: 'At level 8 you can open up to 20 seats per slot.',
+      details: { maxSeatsPerSlot: 20, next: null },
+    });
+  });
+
+  it('after the limit drops, a slot may keep or lower its seats but not grow past it', async () => {
+    const id = String((await Slot.findOne({ session: cppId, capacity: 20 }).lean())!._id);
+    await setJorgeLevel(1);
+
+    expect((await as(jorgeNow).patch(`/tutor/slots/${id}`, { topic: 'Constructors' })).status).toBe(200);
+    expect((await as(jorgeNow).patch(`/tutor/slots/${id}`, { startsAt: day(12, 1), endsAt: day(12, 2) })).status).toBe(200);
+    expect((await as(jorgeNow).patch(`/tutor/slots/${id}`, { capacity: 10 })).body).toMatchObject({ slot: { capacity: 10 } });
+    const grow = await as(jorgeNow).patch(`/tutor/slots/${id}`, { capacity: 11 });
+    expect((grow.body as ErrorBody).error).toMatchObject({ code: 'seats_above_level_limit', details: { maxSeatsPerSlot: 2 } });
+    expect((grow.body as ErrorBody).error.details).not.toHaveProperty('index');
+  });
+
+  it('picks the tier for any level, skipping tiers that add no seats', () => {
+    const tiers = [
+      { fromLevel: 1, maxSeats: 2 },
+      { fromLevel: 3, maxSeats: 2 },
+      { fromLevel: 6, maxSeats: 8 },
+    ];
+    expect(seatLimitFor(tiers, 1)).toEqual({ level: 1, maxSeatsPerSlot: 2, next: { level: 6, maxSeatsPerSlot: 8 } });
+    expect(seatLimitFor(tiers, 5)).toEqual({ level: 5, maxSeatsPerSlot: 2, next: { level: 6, maxSeatsPerSlot: 8 } });
+    expect(seatLimitFor(tiers, 30)).toEqual({ level: 30, maxSeatsPerSlot: 8, next: null });
   });
 });

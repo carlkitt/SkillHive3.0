@@ -8,7 +8,7 @@ import { Slot, type SlotStatus } from '../../models/slot.js';
 import { TutoringSession } from '../../models/tutoring-session.js';
 import { User } from '../../models/user.js';
 import { toSlotView, type SlotView } from '../catalog/presenter.js';
-import { RULES } from './rules.js';
+import { RULES, seatLimitError, seatLimitFor, type SeatLimit } from './rules.js';
 
 const MINUTE = 60_000;
 const OPEN: SlotStatus[] = ['scheduled', 'live'];
@@ -66,14 +66,23 @@ function checkTimes(now: Date, range: TimeRange, index?: number): void {
  * Takes the tutor's schedule lock for this transaction. Every slot change writes the same field
  * of the tutor's document first, so two transactions changing one tutor's schedule conflict and
  * one is retried after the other commits: the overlap check below can't be raced.
+ * Returns the tutor's level, which sets how many seats a slot may have.
  */
-async function lockSchedule(tutorId: string, session: ClientSession): Promise<void> {
-  const res = await User.updateOne(
+async function lockSchedule(tutorId: string, session: ClientSession): Promise<{ level: number }> {
+  const tutor = await User.findOneAndUpdate(
     { _id: tutorId, status: 'active', roles: 'tutor' },
     { $inc: { 'tutorProfile.scheduleVersion': 1 } },
-    { session },
-  );
-  if (res.matchedCount === 0) throw forbidden('Only active tutors can change slots.');
+    { session, projection: { level: 1 } },
+  ).lean();
+  if (!tutor) throw forbidden('Only active tutors can change slots.');
+  return { level: tutor.level };
+}
+
+/** The tutor's current seat limit per slot (also shown in the app's seat picker). */
+export async function getSeatLimit(deps: Deps, tutorId: string, session?: ClientSession): Promise<SeatLimit> {
+  const tutor = await User.findById(tutorId).select({ level: 1 }).session(session ?? null).lean();
+  if (!tutor) throw notFound('Tutor not found.');
+  return seatLimitFor(deps.config.business.slotSeatsByLevel, tutor.level);
 }
 
 /** The tutor's open slot (scheduled or live) that overlaps the range; touching ends don't overlap. */
@@ -126,7 +135,11 @@ export async function createSlots(
     if (!owned) throw notFound('Session not found.');
     if (!owned.active) throw conflict('session_inactive', 'Turn this session back on before adding slots.');
 
-    await lockSchedule(tutorId, session);
+    const { level } = await lockSchedule(tutorId, session);
+    const limit = seatLimitFor(deps.config.business.slotSeatsByLevel, level);
+    input.slots.forEach((slot, index) => {
+      if (slot.capacity > limit.maxSeatsPerSlot) throw seatLimitError(limit, index);
+    });
     for (const slot of sorted) {
       const other = await findOverlap(tutorId, slot, session);
       if (other) throw overlapError(other, slot.index);
@@ -170,6 +183,12 @@ export async function updateSlot(
       if (other) throw overlapError(other);
     }
     const capacity = input.capacity ?? slot.capacity;
+    if (capacity > slot.capacity) {
+      // More seats than the slot has now: only up to the tutor's level limit. (Keeping or lowering
+      // an existing number is always fine, even if the limits were changed since.)
+      const limit = await getSeatLimit(deps, tutorId, session);
+      if (capacity > limit.maxSeatsPerSlot) throw seatLimitError(limit);
+    }
     if (capacity < slot.bookedCount) {
       throw conflict('capacity_below_booked', `${slot.bookedCount} seats are already booked; capacity can’t go below that.`, {
         bookedCount: slot.bookedCount,

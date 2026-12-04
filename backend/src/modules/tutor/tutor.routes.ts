@@ -8,11 +8,13 @@ import {
   cancelSlotSchema,
   createSlots,
   createSlotsSchema,
+  getSeatLimit,
   listOwnSlots,
   ownSlotsSchema,
   updateSlot,
   updateSlotSchema,
 } from './slots.service.js';
+import { RULES } from './rules.js';
 
 /**
  * Tutor tools (public listener). Everything under /tutor needs the tutor role and only ever
@@ -48,6 +50,15 @@ export function registerTutorRoutes(deps: Deps, routes: Routes): void {
   routes.add({ method: 'post', path: '/tutor/sessions/:id/slots', ...tutorOnly }, async (req, res) => {
     const input = parse(createSlotsSchema, req.body ?? {});
     res.status(201).json({ slots: await createSlots(deps, authOf(req).userId, idParam(req), input) });
+  });
+
+  // What the tutor may open right now, and every tier, so the app can show what's ahead.
+  routes.add({ method: 'get', path: '/tutor/limits', ...tutorOnly }, async (req, res) => {
+    res.json({
+      seats: await getSeatLimit(deps, authOf(req).userId),
+      seatTiers: deps.config.business.slotSeatsByLevel,
+      slot: RULES.slot,
+    });
   });
 
   routes.add({ method: 'get', path: '/tutor/slots', ...tutorOnly }, async (req, res) => {

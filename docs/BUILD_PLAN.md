@@ -56,6 +56,7 @@ Bold = decided by you (Dec 4, 2026). The rest are defaults that get built unless
 | Q10 | Admin accounts: one role or several? | Default: one `admin` role; every admin action written to `auditLogs`. |
 | Q11 | Admin API reachable **only inside your tailnet** (each admin PC runs Tailscale). | Default: yes (§3). |
 | Q12 | Is the server a separate PC or this one, and which OS? | **A separate PC.** OS assumed Windows 10/11 (setup scripts are written for it); development happens on this PC. |
+| Q13 | How many seats may a tutor open per slot? | **By tutor level, fewer for low levels:** levels 1–2 → 2 seats, 3–4 → 5, 5–6 → 10, 7+ → 20 (never more than 50). A setting: `SLOT_SEATS_BY_LEVEL=1:2,3:5,5:10,7:20`. |
 
 ---
 
@@ -208,7 +209,7 @@ top-up margin), so reports can reconcile pesos received against Honey issued.
 | auth | `POST /auth/register` (multipart, optional ID photo) · `POST /auth/registration-status` (username + student ID in the body, so IDs stay out of URLs and logs) · `POST /auth/login` · `POST /auth/refresh` · `POST /auth/logout` · `POST /auth/change-password` |
 | me | `GET/PATCH /me` · `POST /me/avatar` · `POST /me/apply-tutor` · `GET /users/lookup?q=` (add friend by ID, username or name; public fields only) |
 | catalog | `GET /categories` · `GET /categories/:id/sessions` · `GET /featured-tutors` · `GET /search?q=` · `GET /sessions/:id` · `GET /sessions/:id/slots` · `GET /sessions/:id/reviews` · `GET /tutors/:id` (all public, for guest browsing) |
-| tutor | `GET /tutor/summary` (cashable, incoming, next payout) · `GET/POST /tutor/sessions` · `PATCH /tutor/sessions/:id` · `POST /tutor/sessions/:id/slots` (overlap check) · `GET /tutor/slots?when=upcoming\|past` · `PATCH /tutor/slots/:id` · `POST /tutor/slots/:id/cancel` · `PATCH /tutor/profile` · `GET /tutor/slots/:id/bookings` · `POST /tutor/bookings/:id/decline` |
+| tutor | `GET /tutor/summary` (cashable, incoming, next payout) · `GET/POST /tutor/sessions` · `PATCH /tutor/sessions/:id` · `POST /tutor/sessions/:id/slots` (overlap check, seats by level) · `GET /tutor/limits` (seats you may open now, and what the next level unlocks) · `GET /tutor/slots?when=upcoming\|past` · `PATCH /tutor/slots/:id` · `POST /tutor/slots/:id/cancel` · `PATCH /tutor/profile` · `GET /tutor/slots/:id/bookings` · `POST /tutor/bookings/:id/decline` |
 | bookings | `POST /bookings` · `GET /bookings?when=upcoming\|past` · `POST /bookings/:id/cancel` · `POST /bookings/:id/review` · `POST /reviews/:id/helpful` |
 | cart | `GET /cart` · `POST /cart/items` · `PATCH/DELETE /cart/items/:id` · `POST /cart/checkout` (all-or-nothing; failures listed per item) |
 | wallet | `GET /wallet` · `GET /wallet/transactions` · `POST /wallet/topups` · `GET /wallet/topups/:ref` (re-checks PayMongo if still awaiting) |
@@ -292,7 +293,7 @@ Phases 9 and 10 can overlap once Phase 7's API is stable.
 | --- | --- |
 | 0. Set-up | Done Dec 4, 2026: backend check green (13 tests, incl. transactions on a real replica set); both apps analyze clean, tests pass, build and launch on Windows. Android licences still to accept. |
 | 1. Backend foundation | Done Dec 4, 2026: backend check green (85 tests in 11 files, one shared in-memory replica set). All four exit checks have tests. Also run for real: both listeners, sign-up, pending login, `create-admin` → forced password change, sockets refused without a token, no secrets in the server log. Details below. |
-| 2. Catalog and tutor tools | Done Dec 4, 2026: backend check green (124 tests in 14 files). Exit checks covered: overlap rejected (within a request, against existing slots, across sessions, and under 5 simultaneous requests); search finds by title, part of a word, skill and tutor, and needs every word to match. Details below. |
+| 2. Catalog and tutor tools | Done Dec 4, 2026: backend check green (130 tests in 14 files, incl. seats per slot by level). Exit checks covered: overlap rejected (within a request, against existing slots, across sessions, and under 5 simultaneous requests); search finds by title, part of a word, skill and tutor, and needs every word to match. Details below. |
 
 Phase 1 notes, for later phases:
 
@@ -310,7 +311,8 @@ Phase 2 notes, for later phases:
 - **Forager Bee sign-ups are tutors on approval** (roles learner + tutor), as in v1 and the proposal's sign-up step 2; the admin sees the choice while reviewing. Existing learners use `POST /me/apply-tutor`. Approve and reject are service functions; Phase 7 adds the admin routes. `beeType` is derived from the tutor role.
 - **Browsing is public** (guest browse). A session shows only while it is active, its category is active and its tutor is an active tutor. Each list shows a session's next slot that still has a seat. Avatars still need sign-in, so guests see initials.
 - **Overlap:** a tutor's open slots (scheduled or live) never overlap, across all their sessions; slots that only touch end to start are fine. Every slot change bumps `tutorProfile.scheduleVersion` inside the transaction, so simultaneous requests conflict and are retried. Tested: 5 simultaneous requests → exactly 1 slot. With the lock removed, all 5 got through.
-- **Slot rules:** start in the future and at most 90 days ahead; 15 min to 4 h long; capacity 1–50; times rounded to the minute. A booked slot can't be moved, and its capacity can't drop below the seats taken. Both rules are repeated in the update filter, so Phase 4 bookings can't race them.
+- **Slot rules:** start in the future and at most 90 days ahead; 15 min to 4 h long; times rounded to the minute. A booked slot can't be moved, and its capacity can't drop below the seats taken. Both rules are repeated in the update filter, so Phase 4 bookings can't race them.
+- **Seats per slot grow with the tutor's level** (Q13). The level is read inside the same transaction that takes the schedule lock. A batch with one slot over the limit saves nothing; the error (`seats_above_level_limit`) names the slot and what the next level unlocks. If a tutor's limit drops (settings changed), their existing slots keep their seats and may be lowered, but not raised past the new limit. Levels come from XP in Phase 5; until then everyone is level 1 (2 seats) unless the v1 import (Phase 8) brings a level over.
 - **Still to come:** `/tutor/summary` needs the wallet (Phase 3). Cancelling a booked slot (with refunds), `/tutor/slots/:id/bookings` and `/tutor/bookings/:id/decline` need bookings (Phase 4). `/sessions/:id/reviews` needs reviews (Phase 5). An admin edit to a tutor's name must call `refreshTutorSearchText` (Phase 7).
 
 ---

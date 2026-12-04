@@ -48,7 +48,7 @@ beforeAll(async () => {
       username: 'cat.maria',
       fullName: 'Maria Santos',
       email: 'maria@example.com',
-      extra: { tutorProfile: { ratingAvg: 4.8, ratingCount: 98, sessionsDone: 210, gcash: { number: '09175550142', name: 'Maria Santos' } } },
+      extra: { level: 3, tutorProfile: { ratingAvg: 4.8, ratingCount: 98, sessionsDone: 210, gcash: { number: '09175550142', name: 'Maria Santos' } } },
     })
   ).id;
   ids['jorge'] = (
@@ -58,7 +58,7 @@ beforeAll(async () => {
       extra: { tutorProfile: { ratingAvg: 4.5, ratingCount: 20, sessionsDone: 50, headline: 'Math tutor for engineering students' } },
     })
   ).id;
-  ids['liza'] = (await createTestTutor(t.deps, { username: 'cat.liza', fullName: 'Liza Moreno' })).id;
+  ids['liza'] = (await createTestTutor(t.deps, { username: 'cat.liza', fullName: 'Liza Moreno', extra: { level: 3 } })).id;
   ids['learner'] = (await createTestUser(t.deps, { username: 'cat.learner', fullName: 'Ana Learner' })).id;
 
   const p = ids['programming'];

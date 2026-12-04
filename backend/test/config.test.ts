@@ -12,6 +12,26 @@ describe('loadConfig', () => {
     expect(config.business.cashout).toMatchObject({ minHoney: 100, centavosPerHoney: 100, saturdayCutoff: '23:59' });
     expect(config.business.bookings).toEqual({ cancelWindowHours: 24, autoCompleteAfterHours: 2 });
     expect(config.business.referralRewardPoints).toBe(0);
+    expect(config.business.slotSeatsByLevel).toEqual([
+      { fromLevel: 1, maxSeats: 2 },
+      { fromLevel: 3, maxSeats: 5 },
+      { fromLevel: 5, maxSeats: 10 },
+      { fromLevel: 7, maxSeats: 20 },
+    ]);
+  });
+
+  it('reads seats per slot by level, and refuses tiers that make no sense', () => {
+    expect(testConfig({ SLOT_SEATS_BY_LEVEL: ' 1:3 , 4:8 ' }).business.slotSeatsByLevel).toEqual([
+      { fromLevel: 1, maxSeats: 3 },
+      { fromLevel: 4, maxSeats: 8 },
+    ]);
+    expect(() => testConfig({ SLOT_SEATS_BY_LEVEL: '1-2' })).toThrow(/level:seats/);
+    expect(() => testConfig({ SLOT_SEATS_BY_LEVEL: '2:2,4:5' })).toThrow(/start with level 1/);
+    expect(() => testConfig({ SLOT_SEATS_BY_LEVEL: '' })).toThrow(/start with level 1/);
+    expect(() => testConfig({ SLOT_SEATS_BY_LEVEL: '1:5,3:2' })).toThrow(/seats must not fall/);
+    expect(() => testConfig({ SLOT_SEATS_BY_LEVEL: '1:2,3:2,3:5' })).toThrow(/levels must rise/);
+    expect(() => testConfig({ SLOT_SEATS_BY_LEVEL: '1:0' })).toThrow(/seats must be 1 to 50/);
+    expect(() => testConfig({ SLOT_SEATS_BY_LEVEL: '1:2,5:51' })).toThrow(/seats must be 1 to 50/);
   });
 
   it('rejects a missing MongoDB URI and a short JWT secret, listing both', () => {

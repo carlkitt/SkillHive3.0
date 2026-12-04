@@ -13,6 +13,48 @@ const optionalString = z
   .optional()
   .transform((v) => (v ? v : undefined));
 
+/** The most seats any slot can have, whatever the tiers say. */
+export const MAX_SEATS_PER_SLOT = 50;
+
+export interface SeatTier {
+  fromLevel: number;
+  maxSeats: number;
+}
+
+/**
+ * "1:2,3:5,5:10,7:20" → from level 1, 2 seats; from level 3, 5 seats; and so on.
+ * Must start at level 1, with levels rising and seats never falling.
+ */
+function seatTiers(fallback: string) {
+  return z
+    .string()
+    .default(fallback)
+    .transform((value, ctx): SeatTier[] => {
+      const tiers: SeatTier[] = [];
+      for (const part of value.split(',').map((p) => p.trim()).filter(Boolean)) {
+        const match = /^(\d+):(\d+)$/.exec(part);
+        if (!match) {
+          ctx.addIssue({ code: 'custom', message: `"${part}" should look like level:seats, e.g. 3:5` });
+          return z.NEVER;
+        }
+        tiers.push({ fromLevel: Number(match[1]), maxSeats: Number(match[2]) });
+      }
+      const problem =
+        tiers.length === 0 || tiers[0]!.fromLevel !== 1
+          ? 'must start with level 1, e.g. 1:2,3:5'
+          : tiers.some((t, i) => i > 0 && (t.fromLevel <= tiers[i - 1]!.fromLevel || t.maxSeats < tiers[i - 1]!.maxSeats))
+            ? 'levels must rise and seats must not fall'
+            : tiers.some((t) => t.maxSeats < 1 || t.maxSeats > MAX_SEATS_PER_SLOT)
+              ? `seats must be 1 to ${MAX_SEATS_PER_SLOT}`
+              : null;
+      if (problem) {
+        ctx.addIssue({ code: 'custom', message: `SLOT_SEATS_BY_LEVEL ${problem}` });
+        return z.NEVER;
+      }
+      return tiers;
+    });
+}
+
 const envSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -61,6 +103,8 @@ const envSchema = z
     AUTO_COMPLETE_AFTER_HOURS: int(2),
     REFERRAL_REWARD_POINTS: int(0),
     ROSTER_STRONG_MATCH_SCORE: int(85),
+    // Seats a tutor may open per slot, by tutor level: "fromLevel:maxSeats,...".
+    SLOT_SEATS_BY_LEVEL: seatTiers('1:2,3:5,5:10,7:20'),
   })
   .superRefine((env, ctx) => {
     if (!isValidTimeZone(env.BUSINESS_TIMEZONE)) {
@@ -162,6 +206,7 @@ function toConfig(env: z.infer<typeof envSchema>) {
       },
       referralRewardPoints: env.REFERRAL_REWARD_POINTS,
       rosterStrongMatchScore: env.ROSTER_STRONG_MATCH_SCORE,
+      slotSeatsByLevel: env.SLOT_SEATS_BY_LEVEL,
     },
   } as const;
 }
