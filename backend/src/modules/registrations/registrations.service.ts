@@ -14,6 +14,9 @@ import { recordAudit } from '../audit/audit.service.js';
 import { hashPassword, passwordSchema, usernameSchema } from '../auth/passwords.js';
 import type { ClientMeta } from '../auth/refresh-tokens.js';
 import { IMAGE_PRESETS } from '../files/storage.js';
+import { track } from '../gamification/missions.service.js';
+import { changePoints } from '../gamification/points.service.js';
+import { notify } from '../notifications/notifications.service.js';
 import { findRosterMatches } from './matching.js';
 
 const emptyToUndefined = (v: unknown) => (typeof v === 'string' && v.trim() === '' ? undefined : v);
@@ -129,7 +132,7 @@ export async function approveInSession(
   session: ClientSession,
   registrationId: string | Types.ObjectId,
   review: ReviewContext & { rosterId?: string; note?: string; batchId?: Types.ObjectId },
-): Promise<{ userId: Types.ObjectId }> {
+): Promise<{ userId: Types.ObjectId; referrerId?: Types.ObjectId }> {
   const reg = await Registration.findById(registrationId).select('+passwordHash').session(session);
   if (!reg) throw notFound('Sign-up not found.');
   if (reg.status !== 'pending') throw conflict('registration_not_pending', 'This sign-up was already reviewed.');
@@ -202,7 +205,20 @@ export async function approveInSession(
     },
     session,
   );
-  return { userId };
+
+  // Q6: the referral is recorded on the account; the reward is a setting (0 points by default).
+  const reward = deps.config.business.referralRewardPoints;
+  if (referrer && reward > 0) {
+    await changePoints(session, {
+      userId: referrer._id,
+      delta: reward,
+      reason: 'referral',
+      key: `referral:${String(userId)}`,
+      ref: { kind: 'user', id: userId },
+      note: `${reg.fullName} joined with your code`,
+    });
+  }
+  return { userId, referrerId: referrer?._id };
 }
 
 export async function approveRegistration(
@@ -210,7 +226,28 @@ export async function approveRegistration(
   registrationId: string,
   review: ReviewContext & { rosterId?: string; note?: string },
 ): Promise<{ userId: Types.ObjectId }> {
-  return withTransaction((session) => approveInSession(deps, session, registrationId, review));
+  const result = await withTransaction((session) => approveInSession(deps, session, registrationId, review));
+  await afterApproval(deps, [result]);
+  return { userId: result.userId };
+}
+
+/**
+ * After approvals commit: the referrer's "Refer a friend" mission and a note that their friend
+ * joined (with the points, if REFERRAL_REWARD_POINTS is set). Phase 7's bulk approval calls it too.
+ */
+export async function afterApproval(deps: Deps, approved: { userId: Types.ObjectId; referrerId?: Types.ObjectId }[]): Promise<void> {
+  const reward = deps.config.business.referralRewardPoints;
+  for (const { userId, referrerId } of approved) {
+    if (!referrerId) continue;
+    const friend = await User.findById(userId).select({ fullName: 1 }).lean();
+    await notify(deps, referrerId, {
+      type: 'referral.joined',
+      title: 'Your friend joined SkillHive',
+      body: `${friend?.fullName ?? 'Someone'} signed up with your referral code.${reward > 0 ? ` +${reward} points for you.` : ''}`,
+      data: { userId: String(userId) },
+    });
+    await track(deps, referrerId, 'friend_referred');
+  }
 }
 
 export async function rejectRegistration(

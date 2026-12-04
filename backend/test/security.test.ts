@@ -55,6 +55,7 @@ describe('route table', () => {
       'GET /api/v1/featured-tutors',
       'GET /api/v1/search',
       'GET /api/v1/sessions/:id',
+      'GET /api/v1/sessions/:id/reviews',
       'GET /api/v1/sessions/:id/slots',
       'GET /api/v1/tutors/:id',
       'POST /api/v1/auth/login',

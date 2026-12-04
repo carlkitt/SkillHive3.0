@@ -6,6 +6,7 @@ import type { AppError } from '../src/lib/errors.js';
 import { Booking } from '../src/models/booking.js';
 import { HoneyTransaction } from '../src/models/honey-transaction.js';
 import { InventoryItem } from '../src/models/inventory-item.js';
+import { Notification } from '../src/models/notification.js';
 import { Slot } from '../src/models/slot.js';
 import { TutoringSession } from '../src/models/tutoring-session.js';
 import { User } from '../src/models/user.js';
@@ -425,7 +426,52 @@ describe('completion', () => {
       { userId: id['jorge'], payload: expect.objectContaining({ slotId: soon, sessionTitle: 'SQL Joins' }) as object },
       { userId: id['ana'], payload: expect.objectContaining({ slotId: soon }) as object },
     ]);
+    // It also lands in both bells, so a phone that was asleep still has it.
+    const reminders = await Notification.find({ type: 'slot.reminder', 'data.slotId': soon }).lean();
+    expect(reminders.map((n) => String(n.user)).sort()).toEqual([id['ana'], id['jorge']].sort());
+    expect(reminders[0]).toMatchObject({ title: 'Starting in 15 minutes' });
+    expect(reminders[0]!.body).toMatch(/^SQL Joins starts /);
     expect(await sendReminders(t.deps)).toBe(0);
+  });
+});
+
+describe('a room change', () => {
+  it('tells every booked learner where the class meets now', async () => {
+    const startsAt = at(72);
+    const [slot] = await Slot.create([
+      {
+        session: id['java'],
+        tutor: id['maria'],
+        startsAt,
+        endsAt: new Date(startsAt.getTime() + HOUR),
+        capacity: 3,
+        mode: 'face_to_face',
+        venue: 'Room 301, CCS Building',
+      },
+    ]);
+    const slotId = String(slot!._id);
+    const hal = (await createTestUser(t.deps, { username: 'b.hal' })).id;
+    id['hal'] = hal;
+    token['hal'] = (await loginAs(t.app, 'b.hal')).accessToken;
+    await give(hal, 100);
+    const { booking } = await bookSlot(t.deps, hal, { slotId: oid(slotId) });
+    events.mockClear();
+
+    // Same room again, or only the topic: nobody is bothered.
+    expect((await as('maria').patch(`/tutor/slots/${slotId}`, { venue: 'Room 301, CCS Building', topic: 'Loops' })).status).toBe(200);
+    expect(await Notification.countDocuments({ type: 'slot.venue_changed' })).toBe(0);
+
+    const res = await as('maria').patch(`/tutor/slots/${slotId}`, { venue: 'Room 405, CCS Building' });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(sent('slot:updated')).toEqual([{ userId: id['hal'], payload: { slotId, venue: 'Room 405, CCS Building' } }]);
+    const notes = await Notification.find({ type: 'slot.venue_changed' }).lean();
+    expect(notes.map((n) => String(n.user))).toEqual([id['hal']]);
+    expect(notes[0]!.body).toMatch(/^Java Fundamentals \(.+\) now meets at Room 405, CCS Building\.$/);
+
+    // A learner who cancelled isn't told about later changes.
+    expect((await as('hal').post(`/bookings/${booking.id}/cancel`)).status).toBe(200);
+    await as('maria').patch(`/tutor/slots/${slotId}`, { venue: 'Room 210, CCS Building' });
+    expect(await Notification.countDocuments({ type: 'slot.venue_changed' })).toBe(1);
   });
 });
 

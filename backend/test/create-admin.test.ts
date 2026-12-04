@@ -37,7 +37,8 @@ function createAdmin(...args: string[]): Promise<{ code: number | null; out: str
 
 const temporaryPassword = (out: string) => /Temporary password \(shown once\): (\S+)/.exec(out)?.[1];
 
-describe('create-admin script', () => {
+// Each test starts the script under tsx, which is slow while the rest of the suite runs alongside.
+describe('create-admin script', { timeout: 90_000 }, () => {
   it('creates an admin who must choose a new password at first login', async () => {
     const { code, out } = await createAdmin('--username', 'hiveadmin', '--name', 'Hive Admin');
     expect(code, out).toBe(0);

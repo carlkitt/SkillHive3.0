@@ -7,6 +7,7 @@ import { randomCode } from '../../lib/crypto.js';
 import { AppError, conflict, notFound } from '../../lib/errors.js';
 import { Payment, type PaymentDoc, type PaymentStatus } from '../../models/payment.js';
 import { WebhookEvent } from '../../models/webhook-event.js';
+import { notify } from '../notifications/notifications.service.js';
 import { localDate, quoteTopup } from './money.js';
 import { PaymongoError, type PaymongoIntent } from './paymongo.js';
 import { credit, type WalletState } from './wallet.service.js';
@@ -243,11 +244,28 @@ async function markTopupFailed(session: ClientSession | null, filter: { intentId
 }
 
 /** Tells the user's devices; call after the transaction commits. */
-function announce(deps: Deps, settled: Settled | null): void {
+async function announce(deps: Deps, settled: Settled | null): Promise<void> {
   if (!settled) return;
-  const userId = String(settled.payment.user);
-  deps.realtime.toUser(userId, 'topup:updated', { topup: toTopupView(settled.payment) });
+  const { payment } = settled;
+  const userId = String(payment.user);
+  deps.realtime.toUser(userId, 'topup:updated', { topup: toTopupView(payment) });
   if (settled.wallet) deps.realtime.toUser(userId, 'wallet:updated', { wallet: settled.wallet });
+  const pesos = (payment.pesoCentavos / 100).toLocaleString('en-PH');
+  if (payment.status === 'honey_added' && settled.wallet) {
+    await notify(deps, userId, {
+      type: 'topup.credited',
+      title: 'Honey added',
+      body: `${payment.honey} Honey from your ₱${pesos} GCash top-up is in your wallet.`,
+      data: { reference: payment.reference },
+    });
+  } else if (payment.status === 'failed') {
+    await notify(deps, userId, {
+      type: 'topup.failed',
+      title: 'GCash payment didn’t go through',
+      body: `Your ₱${pesos} top-up wasn’t paid, so nothing was charged. You can try again.`,
+      data: { reference: payment.reference },
+    });
+  }
 }
 
 /** Asks PayMongo about one top-up and settles it if PayMongo has an answer. */
@@ -264,12 +282,12 @@ export async function checkTopup(deps: Deps, payment: Pick<PaymentDoc, '_id' | '
     const settled = await withTransaction((session) =>
       creditPaidTopup(deps, session, { intentId, paymentId: paid.id, amount: paid.amount, currency: paid.currency, livemode: intent.livemode }),
     );
-    announce(deps, settled);
+    await announce(deps, settled);
     return 'honey_added';
   }
   if (gcashAttemptFailed(intent)) {
     const failed = await markTopupFailed(null, { intentId }, 'GCash payment was not completed.', deps.now());
-    announce(deps, failed ? { payment: failed } : null);
+    await announce(deps, failed ? { payment: failed } : null);
     return failed ? 'failed' : null;
   }
   return null;
@@ -338,7 +356,7 @@ export async function handlePaymongoEvent(deps: Deps, event: PaymongoEvent): Pro
       }
       return 'ignored';
     });
-    announce(deps, settled);
+    await announce(deps, settled);
     return outcome;
   } catch (err) {
     // The same event delivered twice at the same moment: the other delivery handled it.
@@ -405,7 +423,7 @@ export async function reconcileTopups(deps: Deps): Promise<ReconcileResult> {
     ).lean();
     if (expired) {
       result.expired += 1;
-      announce(deps, { payment: expired });
+      await announce(deps, { payment: expired });
     }
   }
   return result;

@@ -1,6 +1,15 @@
 import { model, Schema, type InferSchemaType, type Types } from 'mongoose';
 import { ROLES, wholeNumber } from './common.js';
 
+const equippedSchema = new Schema(
+  {
+    item: { type: Schema.Types.ObjectId, ref: 'InventoryItem', required: true },
+    name: { type: String, required: true },
+    imagePath: { type: String },
+  },
+  { _id: false },
+);
+
 /**
  * One document per person (proposal page 5): profile, roles, Honey wallet, points, XP and the
  * tutor profile. One ID everywhere, replacing v1's user_id / student_id_no / tutors.id.
@@ -26,9 +35,10 @@ const userSchema = new Schema(
     tokenVersion: wholeNumber(0),
 
     avatarPath: { type: String },
+    // Copied from the inventory item when equipped, so every avatar shows it without a lookup.
     equipped: {
-      border: { type: Schema.Types.ObjectId, ref: 'InventoryItem' },
-      badge: { type: Schema.Types.ObjectId, ref: 'InventoryItem' },
+      border: { type: equippedSchema },
+      badge: { type: equippedSchema },
     },
 
     // Only walletService changes these, inside a transaction with a ledger line (BUILD_PLAN §7).
@@ -37,9 +47,14 @@ const userSchema = new Schema(
       cashable: wholeNumber(0),
       cashoutHeld: wholeNumber(0),
     },
+    // Only the points service changes points, with a pointsLedger line; XP and level only grow.
     points: wholeNumber(0),
+    /** Every point ever earned (spending doesn't lower it): the Hall of Fame. */
+    pointsEarned: wholeNumber(0),
     xp: wholeNumber(0),
     level: { ...wholeNumber(1), min: 1 },
+    /** Sessions completed as a learner (tutors' taught sessions are tutorProfile.sessionsDone). */
+    sessionsAttended: wholeNumber(0),
 
     tutorProfile: {
       headline: { type: String, trim: true, maxlength: 120 },
@@ -93,6 +108,7 @@ userSchema.index({ 'referral.code': 1 }, { unique: true, partialFilterExpression
 userSchema.index({ fullName: 1 });
 userSchema.index({ roles: 1, status: 1 });
 userSchema.index({ 'tutorApplication.status': 1, 'tutorApplication.submittedAt': 1 });
+userSchema.index({ pointsEarned: -1 });
 
 export type UserDoc = InferSchemaType<typeof userSchema> & { _id: Types.ObjectId };
 export const User = model('User', userSchema);

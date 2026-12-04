@@ -224,7 +224,7 @@ export async function checkout(
     return { bookings, wallet };
   });
 
-  announceBooked(deps, result.bookings, result.wallet);
+  await announceBooked(deps, result.bookings, result.wallet);
   return {
     bookings: await toBookingViews(deps, result.bookings),
     wallet: result.wallet ?? (await getWallet(userId)),

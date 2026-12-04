@@ -1,6 +1,7 @@
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { HoneyTransaction } from '../src/models/honey-transaction.js';
+import { Notification } from '../src/models/notification.js';
 import { Payment } from '../src/models/payment.js';
 import { reconcileTopups } from '../src/modules/wallet/topups.service.js';
 import { setupTestApp, type TestHarness } from './helpers/app.js';
@@ -94,6 +95,9 @@ describe('GCash top-up', () => {
     expect(hook.body).toEqual({ received: true, outcome: 'processed' });
 
     expect(await balanceOf(ana)).toEqual({ balance: 19, cashable: 0, cashoutHeld: 0 });
+    expect(await Notification.find({ user: anaId, type: 'topup.credited' }).lean()).toEqual([
+      expect.objectContaining({ title: 'Honey added', body: '19 Honey from your ₱20 GCash top-up is in your wallet.' }),
+    ]);
     const status = await as(ana).get(`/wallet/topups/${topup.reference}`);
     expect(status.body).toMatchObject({ topup: { status: 'honey_added', honey: 19 } });
     expect((status.body as TopupBody).topup.checkoutUrl).toBeUndefined();

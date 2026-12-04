@@ -55,6 +55,32 @@ function seatTiers(fallback: string) {
     });
 }
 
+/**
+ * "0,150,300,600,…" → the total XP needed to reach level 1, 2, 3, … Must start at 0 and rise.
+ * The defaults match the proposal's "Level 3, 340 / 600 XP".
+ */
+function levelThresholds(fallback: string) {
+  return z
+    .string()
+    .default(fallback)
+    .transform((value, ctx): number[] => {
+      const parts = value.split(',').map((p) => p.trim()).filter(Boolean);
+      const xp = parts.map(Number);
+      const problem = parts.some((p) => !/^\d+$/.test(p))
+        ? 'must be whole numbers separated by commas, e.g. 0,150,300'
+        : xp.length < 2 || xp[0] !== 0
+          ? 'must start with 0 (level 1) and list at least two levels'
+          : xp.some((n, i) => i > 0 && n <= xp[i - 1]!)
+            ? 'must rise from one level to the next'
+            : null;
+      if (problem) {
+        ctx.addIssue({ code: 'custom', message: `LEVEL_XP ${problem}` });
+        return z.NEVER;
+      }
+      return xp;
+    });
+}
+
 const envSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -108,6 +134,10 @@ const envSchema = z
     // People one video call may hold, the tutor included; online slots get one seat fewer.
     // Face-to-face classes aren't limited by this, only by the tutor's level.
     VIDEO_CALL_MAX_PEOPLE: z.coerce.number().int().min(2).max(MAX_SEATS_PER_SLOT + 1).default(10),
+    // Total XP for level 1, 2, 3, …; XP comes from missions and completed sessions.
+    LEVEL_XP: levelThresholds('0,150,300,600,1000,1500,2100,2800,3600,4500'),
+    XP_PER_SESSION_LEARNED: int(20),
+    XP_PER_SESSION_TAUGHT: int(30),
   })
   .superRefine((env, ctx) => {
     if (!isValidTimeZone(env.BUSINESS_TIMEZONE)) {
@@ -211,6 +241,9 @@ function toConfig(env: z.infer<typeof envSchema>) {
       rosterStrongMatchScore: env.ROSTER_STRONG_MATCH_SCORE,
       slotSeatsByLevel: env.SLOT_SEATS_BY_LEVEL,
       videoCallMaxPeople: env.VIDEO_CALL_MAX_PEOPLE,
+      levelXp: env.LEVEL_XP,
+      xpPerSessionLearned: env.XP_PER_SESSION_LEARNED,
+      xpPerSessionTaught: env.XP_PER_SESSION_TAUGHT,
     },
   } as const;
 }

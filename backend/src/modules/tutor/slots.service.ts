@@ -4,10 +4,13 @@ import type { Deps } from '../../deps.js';
 import { withTransaction } from '../../db/connect.js';
 import { badRequest, conflict, forbidden, notFound } from '../../lib/errors.js';
 import { pageSchema, toPage, type Page } from '../../http/validate.js';
-import { Slot, SLOT_MODES, type SlotStatus } from '../../models/slot.js';
+import { Booking } from '../../models/booking.js';
+import { Slot, SLOT_MODES, type SlotDoc, type SlotStatus } from '../../models/slot.js';
 import { TutoringSession } from '../../models/tutoring-session.js';
 import { User } from '../../models/user.js';
+import { formatWhen } from '../bookings/bookings.service.js';
 import { toSlotView, type SlotView } from '../catalog/presenter.js';
+import { notify } from '../notifications/notifications.service.js';
 import { assertSeatsAllowed, RULES, seatLimitFor, type SeatLimit } from './rules.js';
 
 const MINUTE = 60_000;
@@ -170,7 +173,7 @@ export async function createSlots(
  * Changes a slot that hasn't started. Time and class type (online or face to face) change only
  * while nobody has booked, since learners booked exactly that; capacity never drops below the
  * seats already taken. The update filter repeats both checks, so a booking that lands in between
- * can't be lost. The venue may change after booking (a room swap); Phase 5 notifies the learners.
+ * can't be lost. The venue may change after booking (a room swap); the booked learners are told.
  */
 export async function updateSlot(
   deps: Deps,
@@ -231,9 +234,30 @@ export async function updateSlot(
       { session, returnDocument: 'after' },
     ).lean();
     if (!result) throw conflict('slot_changed', 'Someone just booked this slot. Please check it and try again.');
-    return result;
+    return { before: slot, after: result };
   });
-  return toSlotView(updated);
+  await announceVenueChange(deps, updated.before, updated.after);
+  return toSlotView(updated.after);
+}
+
+/** A room swap after learners booked: each of them is told where the class meets now. */
+async function announceVenueChange(deps: Deps, before: SlotDoc, after: SlotDoc): Promise<void> {
+  if (after.mode !== 'face_to_face' || !after.venue || after.venue === before.venue) return;
+  const booked = await Booking.find({ slot: after._id, status: 'confirmed' }).select({ learner: 1 }).lean();
+  if (booked.length === 0) return;
+  const ts = await TutoringSession.findById(after.session).select({ title: 1 }).lean();
+  const payload = { slotId: String(after._id), venue: after.venue };
+  for (const { learner } of booked) deps.realtime.toUser(String(learner), 'slot:updated', payload);
+  await notify(
+    deps,
+    booked.map((b) => b.learner),
+    {
+      type: 'slot.venue_changed',
+      title: 'New room for your class',
+      body: `${ts?.title ?? 'Your session'} (${formatWhen(after.startsAt, deps.config.timezone)}) now meets at ${after.venue}.`,
+      data: { slotId: String(after._id) },
+    },
+  );
 }
 
 export const ownSlotsSchema = pageSchema.extend({ when: z.enum(['upcoming', 'past']).default('upcoming') });

@@ -4,6 +4,7 @@ import type { Audience, Deps } from '../deps.js';
 import { AppError } from '../lib/errors.js';
 import { User } from '../models/user.js';
 import { verifyAccessToken } from '../modules/auth/tokens.js';
+import { announcePresence, relayTyping } from '../modules/chat/chat.service.js';
 import { rooms, type HiveServer, type SocketData } from './realtime.js';
 
 /**
@@ -35,8 +36,26 @@ export function attachSocketServer(httpServer: HttpServer, deps: Deps, audience:
   });
 
   io.on('connection', (socket) => {
-    void socket.join(rooms.user(socket.data.userId));
-    if (audience === 'admin') void socket.join(rooms.admins);
+    const { userId } = socket.data;
+    void socket.join(rooms.user(userId));
+    if (audience === 'admin') {
+      void socket.join(rooms.admins);
+      return;
+    }
+
+    // The online dot: first device in → online; last device out → offline.
+    if (deps.realtime.markOnline(userId)) void announcePresence(deps, userId, true);
+    socket.on('disconnect', () => {
+      if (deps.realtime.markOffline(userId)) void announcePresence(deps, userId, false);
+    });
+
+    // "typing…": relayed only to the other participants of a conversation the sender is in.
+    const conversations = new Set<string>();
+    socket.on('typing', (payload: unknown) => {
+      const conversationId = (payload as { conversationId?: unknown } | null)?.conversationId;
+      if (typeof conversationId !== 'string') return;
+      relayTyping(deps, userId, conversationId, conversations).catch((err: unknown) => deps.logger.warn({ err }, 'typing not relayed'));
+    });
   });
 
   return io;

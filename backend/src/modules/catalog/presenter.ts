@@ -14,6 +14,7 @@ export const TUTOR_PUBLIC_FIELDS = {
   course: 1,
   yearLevel: 1,
   bio: 1,
+  equipped: 1,
   'tutorProfile.headline': 1,
   'tutorProfile.skills': 1,
   'tutorProfile.categories': 1,

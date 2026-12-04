@@ -9,6 +9,7 @@ import { connectDatabase, disconnectDatabase } from '../../src/db/connect.js';
 import { initModels } from '../../src/db/models.js';
 import { createDeps, type Deps } from '../../src/deps.js';
 import { createLogger } from '../../src/lib/logger.js';
+import { ensureDefaultMissions } from '../../src/modules/gamification/missions.service.js';
 import { testConfig } from './config.js';
 import { testDatabaseUri } from './mongo.js';
 
@@ -55,6 +56,7 @@ export async function setupTestApp(
 
   await connectDatabase(databaseUri);
   await initModels();
+  await ensureDefaultMissions();
 
   return {
     config,

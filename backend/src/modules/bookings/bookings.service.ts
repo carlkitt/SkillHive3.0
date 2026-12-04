@@ -11,6 +11,10 @@ import { Slot, type SlotDoc } from '../../models/slot.js';
 import { TutoringSession } from '../../models/tutoring-session.js';
 import { User } from '../../models/user.js';
 import { TUTOR_PUBLIC_FIELDS, toSlotView, type SlotView } from '../catalog/presenter.js';
+import { track } from '../gamification/missions.service.js';
+import { addXp, announceLevelUps, type LevelUp } from '../gamification/points.service.js';
+import { notify } from '../notifications/notifications.service.js';
+import { reviewsForBookings } from '../reviews/reviews.service.js';
 import { toPublicUser, type PublicUser } from '../users/presenter.js';
 import { credit, debit, getWallet, type WalletState } from '../wallet/wallet.service.js';
 import { discountFor, findOwnedVoucher, ownedVouchers, returnVoucher, toVoucherView, useVoucher, type VoucherView } from './vouchers.js';
@@ -109,6 +113,9 @@ export interface BookingView {
   cancelledAt?: string;
   declinedAt?: string;
   completedAt?: string;
+  /** The learner's review, once written; canReview while a completed booking has none. */
+  review: { id: string; rating: number; comment: string } | null;
+  canReview: boolean;
   createdAt: string;
 }
 
@@ -125,11 +132,13 @@ export async function toBookingViews(deps: Deps, bookings: BookingDoc[]): Promis
   const tutors = new Map(
     (await User.find({ _id: { $in: bookings.map((b) => b.tutor) } }).select(TUTOR_PUBLIC_FIELDS).lean()).map((u) => [String(u._id), u]),
   );
+  const reviews = await reviewsForBookings(bookings.filter((b) => b.status === 'completed').map((b) => b._id));
   const now = deps.now();
   return bookings.map((b) => {
     const slot = slots.get(String(b.slot));
     const tutor = tutors.get(String(b.tutor));
     const deadline = cancelDeadline(deps, b.startsAt);
+    const review = reviews.get(String(b._id)) ?? null;
     return {
       id: String(b._id),
       status: b.status,
@@ -149,6 +158,8 @@ export async function toBookingViews(deps: Deps, bookings: BookingDoc[]): Promis
       cancelledAt: b.cancelledAt?.toISOString(),
       declinedAt: b.declinedAt?.toISOString(),
       completedAt: b.completedAt?.toISOString(),
+      review,
+      canReview: b.status === 'completed' && !review,
       createdAt: b.createdAt.toISOString(),
     };
   });
@@ -297,17 +308,33 @@ export async function bookInSession(
 export async function bookSlot(deps: Deps, learnerId: string, input: z.infer<typeof bookSchema>) {
   const now = deps.now();
   const { booking, wallet } = await withTransaction((session) => bookInSession(deps, session, learnerId, input, now));
-  announceBooked(deps, [booking], wallet);
+  await announceBooked(deps, [booking], wallet);
   const [view] = await toBookingViews(deps, [booking]);
   return { booking: view!, wallet: wallet ?? (await getWallet(learnerId)) };
 }
 
-export function announceBooked(deps: Deps, bookings: BookingDoc[], wallet: WalletState | undefined): void {
+/** After a booking commits: wallet and tutor updates, the tutor's notification, mission counts. */
+export async function announceBooked(deps: Deps, bookings: BookingDoc[], wallet: WalletState | undefined): Promise<void> {
   const learnerId = bookings[0] ? String(bookings[0].learner) : null;
-  if (learnerId && wallet) deps.realtime.toUser(learnerId, 'wallet:updated', { wallet });
+  if (!learnerId) return;
+  if (wallet) deps.realtime.toUser(learnerId, 'wallet:updated', { wallet });
+  const learner = await User.findById(learnerId).select({ fullName: 1 }).lean();
+  const titles = await sessionTitles(bookings);
   for (const b of bookings) {
     deps.realtime.toUser(String(b.tutor), 'booking:new', { bookingId: String(b._id), slotId: String(b.slot) });
+    await notify(deps, b.tutor, {
+      type: 'booking.new',
+      title: 'New booking',
+      body: `${learner?.fullName ?? 'A learner'} booked ${titles.get(String(b.session)) ?? 'your session'}, ${formatWhen(b.startsAt, deps.config.timezone)}.`,
+      data: { bookingId: String(b._id), slotId: String(b.slot) },
+    });
   }
+  await track(deps, learnerId, 'booking_made', bookings.length);
+}
+
+async function sessionTitles(bookings: Pick<BookingDoc, 'session'>[]): Promise<Map<string, string>> {
+  const rows = await TutoringSession.find({ _id: { $in: bookings.map((b) => b.session) } }).select({ title: 1 }).lean();
+  return new Map(rows.map((s) => [String(s._id), s.title]));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -393,12 +420,32 @@ function refundNote(outcome: { status: string; by: string }): string {
   return outcome.status === 'declined' ? 'Refund: the tutor declined' : 'Refund: the tutor cancelled';
 }
 
-function announceRefunds(deps: Deps, refunds: Refunded[]): void {
+async function announceRefunds(deps: Deps, refunds: Refunded[]): Promise<void> {
+  const titles = await sessionTitles(refunds.map((r) => r.booking));
   for (const { booking, wallet } of refunds) {
     const payload = { bookingId: String(booking._id), slotId: String(booking.slot), status: booking.status };
     deps.realtime.toUser(String(booking.learner), 'booking:updated', payload);
     if (wallet) deps.realtime.toUser(String(booking.learner), 'wallet:updated', { wallet });
     deps.realtime.toUser(String(booking.tutor), 'booking:updated', payload);
+    // The learner who cancelled already knows; everyone else is told why and that the Honey is back.
+    if (booking.cancelledBy === 'learner') continue;
+    const title = titles.get(String(booking.session)) ?? 'Your session';
+    const when = formatWhen(booking.startsAt, deps.config.timezone);
+    const because = (text: string) => (booking.cancelReason ? `${text}: ${booking.cancelReason.replace(/[.!?]+$/, '')}.` : `${text}.`);
+    const why =
+      booking.cancelledBy === 'system'
+        ? `${title} (${when}) didn’t start.`
+        : booking.status === 'declined'
+          ? because(`The tutor can’t take you for ${title} (${when})`)
+          : because(`${title} (${when}) was cancelled by the tutor`);
+    const refund = booking.paidHoney > 0 ? ` ${booking.paidHoney} Honey is back in your wallet.` : '';
+    const voucher = booking.voucher?.item ? ' Your voucher is back too.' : '';
+    await notify(deps, booking.learner, {
+      type: 'booking.refunded',
+      title: booking.status === 'declined' ? 'Booking declined' : 'Session cancelled',
+      body: `${why}${refund}${voucher}`.trim(),
+      data: { bookingId: String(booking._id) },
+    });
   }
 }
 
@@ -420,7 +467,7 @@ export async function cancelMyBooking(deps: Deps, learnerId: string, bookingId: 
     if (!result) throw conflict('booking_changed', 'This booking just changed. Please reload it.');
     return result;
   });
-  announceRefunds(deps, [refunded]);
+  await announceRefunds(deps, [refunded]);
   return (await toBookingViews(deps, [refunded.booking]))[0]!;
 }
 
@@ -441,7 +488,7 @@ export async function declineBooking(
     if (!result) throw conflict('booking_changed', 'This booking just changed. Please reload it.');
     return result;
   });
-  announceRefunds(deps, [refunded]);
+  await announceRefunds(deps, [refunded]);
   return (await toSlotBookingViews([refunded.booking]))[0]!;
 }
 
@@ -475,7 +522,7 @@ export async function cancelSlotWithRefunds(
     }
     return { slot: cancelled, refunds: results };
   });
-  announceRefunds(deps, refunds);
+  await announceRefunds(deps, refunds);
   for (const { booking } of refunds) {
     deps.realtime.toUser(String(booking.learner), 'slot:cancelled', { slotId: String(slot._id), reason: input.reason });
   }
@@ -511,8 +558,11 @@ export async function completeSlot(
     const ts = await TutoringSession.findById(slot.session).select({ title: 1 }).session(session).lean();
     const held = await Booking.find({ slot: slot._id, status: 'confirmed', escrow: 'held' }).session(session).lean();
 
+    const { xpPerSessionLearned, xpPerSessionTaught } = deps.config.business;
     let wallet: WalletState | undefined;
     let earnedHoney = 0;
+    const completed: BookingDoc[] = [];
+    const levelUps: (LevelUp | null)[] = [];
     for (const booking of held) {
       const done = await Booking.updateOne(
         { _id: booking._id, status: 'confirmed', escrow: 'held' },
@@ -520,6 +570,9 @@ export async function completeSlot(
         { session },
       );
       if (done.modifiedCount === 0) continue;
+      completed.push(booking);
+      await User.updateOne({ _id: booking.learner }, { $inc: { sessionsAttended: 1 } }, { session });
+      if (xpPerSessionLearned > 0) levelUps.push((await addXp(deps, session, booking.learner, xpPerSessionLearned)).levelUp);
       wallet = await credit(
         session,
         {
@@ -534,19 +587,38 @@ export async function completeSlot(
       );
       earnedHoney += booking.priceHoney;
     }
-    if (held.length > 0) {
+    if (completed.length > 0) {
       await User.updateOne({ _id: slot.tutor }, { $inc: { 'tutorProfile.sessionsDone': 1 } }, { session });
       await TutoringSession.updateOne({ _id: slot.session }, { $inc: { completedCount: 1 } }, { session });
+      if (xpPerSessionTaught > 0) levelUps.push((await addXp(deps, session, slot.tutor, xpPerSessionTaught)).levelUp);
     }
-    return { slot, completed: held.length, earnedHoney, wallet, learners: held.map((b) => String(b.learner)) };
+    return { slot, title: ts?.title ?? 'Your session', completed, earnedHoney, wallet, levelUps };
   });
 
   const tutorId = String(result.slot.tutor);
+  const slotId = String(result.slot._id);
   if (result.wallet) deps.realtime.toUser(tutorId, 'wallet:updated', { wallet: result.wallet });
-  for (const learnerId of result.learners) {
-    deps.realtime.toUser(learnerId, 'slot:ended', { slotId: String(result.slot._id) });
+  for (const b of result.completed) {
+    deps.realtime.toUser(String(b.learner), 'slot:ended', { slotId });
+    await notify(deps, b.learner, {
+      type: 'review.request',
+      title: `How was ${result.title}?`,
+      body: 'Leave a review to help other learners pick a tutor.',
+      data: { bookingId: String(b._id), slotId },
+    });
+    await track(deps, b.learner, 'session_attended');
   }
-  return { slot: result.slot, completed: result.completed, earnedHoney: result.earnedHoney, wallet: result.wallet };
+  if (result.completed.length > 0) {
+    await notify(deps, tutorId, {
+      type: 'session.completed',
+      title: `You earned ${result.earnedHoney} Honey`,
+      body: `${result.title} is done: ${result.earnedHoney} Honey is in your wallet, ready to cash out.`,
+      data: { slotId },
+    });
+    await track(deps, tutorId, 'session_taught');
+  }
+  await announceLevelUps(deps, result.levelUps);
+  return { slot: result.slot, completed: result.completed.length, earnedHoney: result.earnedHoney, wallet: result.wallet };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -664,6 +736,13 @@ export async function sendReminders(deps: Deps): Promise<number> {
     const payload = { slotId: String(slot._id), sessionTitle: ts?.title, startsAt: slot.startsAt.toISOString() };
     deps.realtime.toUser(String(slot.tutor), 'slot:reminder', payload);
     for (const { learner } of learners) deps.realtime.toUser(String(learner), 'slot:reminder', payload);
+    const time = formatWhen(slot.startsAt, deps.config.timezone);
+    await notify(deps, [slot.tutor, ...learners.map((b) => b.learner)], {
+      type: 'slot.reminder',
+      title: 'Starting in 15 minutes',
+      body: `${ts?.title ?? 'Your session'} starts ${time}.${slot.mode === 'face_to_face' && slot.venue ? ` Venue: ${slot.venue}.` : ''}`,
+      data: { slotId: String(slot._id) },
+    });
     sent += 1;
   }
   return sent;

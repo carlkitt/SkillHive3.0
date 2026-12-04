@@ -7,6 +7,7 @@ import { initModels } from './db/models.js';
 import { createDeps } from './deps.js';
 import { startJobs } from './jobs/scheduler.js';
 import { createLogger } from './lib/logger.js';
+import { ensureDefaultMissions } from './modules/gamification/missions.service.js';
 import { attachSocketServer } from './realtime/socket.js';
 
 async function main(): Promise<void> {
@@ -18,6 +19,7 @@ async function main(): Promise<void> {
 
   await connectDatabase(config.mongo.uri, logger);
   await initModels();
+  await ensureDefaultMissions();
 
   // Two listeners on localhost: Tailscale Funnel publishes the first, Tailscale Serve
   // (tailnet-only) the second, so admin routes are unreachable from the internet.

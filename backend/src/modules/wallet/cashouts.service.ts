@@ -9,6 +9,7 @@ import { User } from '../../models/user.js';
 import { recordAudit } from '../audit/audit.service.js';
 import { verifyPassword } from '../auth/passwords.js';
 import { incomingHoney } from '../bookings/bookings.service.js';
+import { notify } from '../notifications/notifications.service.js';
 import { cashoutCentavos, localDate, payoutDateFor } from './money.js';
 import { getWallet, holdForCashout, releaseHold, type WalletState } from './wallet.service.js';
 
@@ -233,7 +234,7 @@ export async function markCashoutPaid(
     );
     return { cashout: paid, wallet: after };
   });
-  announce(deps, cashout, wallet);
+  await announce(deps, cashout, wallet);
   return toCashoutView(cashout);
 }
 
@@ -272,14 +273,30 @@ export async function rejectCashout(
     );
     return { cashout: rejected, wallet: after };
   });
-  announce(deps, cashout, wallet);
+  await announce(deps, cashout, wallet);
   return toCashoutView(cashout);
 }
 
-function announce(deps: Deps, cashout: CashoutDoc, wallet: WalletState): void {
+async function announce(deps: Deps, cashout: CashoutDoc, wallet: WalletState): Promise<void> {
   const tutorId = String(cashout.tutor);
   deps.realtime.toUser(tutorId, 'cashout:updated', { cashout: toCashoutView(cashout) });
   deps.realtime.toUser(tutorId, 'wallet:updated', { wallet });
+  const pesos = (cashout.pesoCentavos / 100).toLocaleString('en-PH', { minimumFractionDigits: 2 });
+  if (cashout.status === 'paid') {
+    await notify(deps, tutorId, {
+      type: 'cashout.paid',
+      title: 'Cash-out sent',
+      body: `₱${pesos} was sent to your GCash${cashout.gcashReference ? ` (reference ${cashout.gcashReference})` : ''}.`,
+      data: { cashoutId: String(cashout._id) },
+    });
+  } else if (cashout.status === 'rejected') {
+    await notify(deps, tutorId, {
+      type: 'cashout.rejected',
+      title: 'Cash-out not sent',
+      body: `Your ${cashout.honey} Honey cash-out was turned down${cashout.rejectReason ? `: ${cashout.rejectReason}` : ''}. The Honey is back in your wallet.`,
+      data: { cashoutId: String(cashout._id) },
+    });
+  }
 }
 
 /** The tutor home's money card. */

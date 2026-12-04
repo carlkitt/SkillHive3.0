@@ -13,6 +13,7 @@ const inventoryItemSchema = new Schema(
     item: { type: Schema.Types.ObjectId, ref: 'ShopItem' },
     kind: { type: String, enum: SHOP_ITEM_KINDS, required: true },
     name: { type: String, required: true, trim: true },
+    imagePath: { type: String },
     voucher: { type: voucherTermsSchema },
     status: { type: String, enum: ['owned', 'used'], default: 'owned' },
     usedOn: {
@@ -20,11 +21,14 @@ const inventoryItemSchema = new Schema(
       id: { type: Schema.Types.ObjectId },
     },
     usedAt: { type: Date },
+    /** "<owner>:<shop item>" for borders and badges, which are owned once; vouchers can repeat. */
+    ownedKey: { type: String },
   },
   { collection: 'inventoryItems', timestamps: true },
 );
 
 inventoryItemSchema.index({ owner: 1, status: 1, kind: 1 });
+inventoryItemSchema.index({ ownedKey: 1 }, { unique: true, partialFilterExpression: { ownedKey: { $type: 'string' } } });
 
 export type InventoryItemDoc = InferSchemaType<typeof inventoryItemSchema> & { _id: Types.ObjectId };
 export const InventoryItem = model('InventoryItem', inventoryItemSchema);

@@ -6,6 +6,7 @@ import type { Role } from '../../models/common.js';
 import { Registration } from '../../models/registration.js';
 import { User } from '../../models/user.js';
 import { recordAudit } from '../audit/audit.service.js';
+import { track } from '../gamification/missions.service.js';
 import { toSelfUser, type SelfUser } from '../users/presenter.js';
 import { burnPasswordCheck, hashPassword, passwordSchema, verifyPassword } from './passwords.js';
 import {
@@ -114,6 +115,8 @@ export async function login(
   const tokens = await startSession(deps, user, audience, meta);
   if (audience === 'admin') {
     await recordAudit({ actor: user._id, actorRoles: roles, action: 'auth.admin_login', ...meta });
+  } else {
+    await track(deps, user._id, 'login');
   }
   return { ...tokens, user: toSelfUser({ ...user, lastLoginAt: now }) };
 }
@@ -132,6 +135,8 @@ export async function refreshSession(
     throw unauthorized('Your session has ended. Please log in again.');
   }
   const access = signAccessToken(deps, { id: String(user._id), tokenVersion: user.tokenVersion }, audience);
+  // The app stays signed in with refresh tokens, so a refresh is also "logged in today".
+  if (audience === 'app') await track(deps, user._id, 'login');
   return {
     accessToken: access.token,
     accessTokenExpiresAt: access.expiresAt.toISOString(),

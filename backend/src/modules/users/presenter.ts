@@ -23,6 +23,20 @@ export function avatarUrl(stored: string | null | undefined): string | null {
 /** Forager Bees teach, Apprentice Bees learn (the SkillHive identity). */
 export type BeeType = 'forager' | 'apprentice';
 
+/** A border or badge from the shop, shown on the hexagon avatar. */
+export interface EquippedView {
+  itemId: string;
+  name: string;
+  imageUrl: string | null;
+}
+
+type EquippedSource = { item: Types.ObjectId; name: string; imagePath?: string | null } | null | undefined;
+
+function toEquipped(e: EquippedSource): EquippedView | null {
+  // Shop images are uploads like avatars ("shop/x.webp"); the admin app adds them in Phase 7.
+  return e ? { itemId: String(e.item), name: e.name, imageUrl: avatarUrl(e.imagePath) } : null;
+}
+
 export interface TutorStats {
   headline?: string;
   skills: string[];
@@ -41,6 +55,7 @@ export interface PublicUser {
   roles: Role[];
   beeType: BeeType;
   level: number;
+  equipped: { border: EquippedView | null; badge: EquippedView | null };
   college?: string;
   course?: string;
   yearLevel?: number;
@@ -52,7 +67,7 @@ export interface PublicUser {
 export type PublicUserSource = Pick<
   UserSource,
   '_id' | 'username' | 'fullName' | 'avatarPath' | 'roles' | 'level' | 'college' | 'course' | 'yearLevel' | 'bio' | 'tutorProfile'
->;
+> & { equipped?: { border?: EquippedSource; badge?: EquippedSource } | null };
 
 /** What other users (and guests browsing tutors) may see: no student ID, email, wallet, points or GCash details. */
 export function toPublicUser(user: PublicUserSource): PublicUser {
@@ -68,6 +83,7 @@ export function toPublicUser(user: PublicUserSource): PublicUser {
     roles,
     beeType: isTutor ? 'forager' : 'apprentice',
     level: user.level,
+    equipped: { border: toEquipped(user.equipped?.border), badge: toEquipped(user.equipped?.badge) },
     college: opt(user.college),
     course: opt(user.course),
     yearLevel: opt(user.yearLevel),
@@ -93,7 +109,9 @@ export interface SelfUser extends Omit<PublicUser, 'roles' | 'tutor'> {
   mustChangePassword: boolean;
   wallet: { balance: number; cashable: number; cashoutHeld: number };
   points: number;
+  pointsEarned: number;
   xp: number;
+  sessionsAttended: number;
   referralCode?: string;
   tutor?: TutorStats & { gcash?: { number?: string; name?: string } };
   tutorApplication?: { status: string; submittedAt?: string; reviewedAt?: string; note?: string };
@@ -118,7 +136,9 @@ export function toSelfUser(user: UserSource): SelfUser {
       cashoutHeld: user.wallet?.cashoutHeld ?? 0,
     },
     points: user.points,
+    pointsEarned: user.pointsEarned ?? 0,
     xp: user.xp,
+    sessionsAttended: user.sessionsAttended ?? 0,
     referralCode: opt(user.referral?.code),
     tutor: base.tutor
       ? { ...base.tutor, gcash: gcash?.number ? { number: gcash.number, name: opt(gcash.name) } : undefined }

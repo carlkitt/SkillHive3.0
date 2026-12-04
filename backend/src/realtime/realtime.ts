@@ -22,9 +22,33 @@ export const rooms = {
  */
 export class Realtime {
   private readonly servers: HiveServer[] = [];
+  /** Open app sockets per user (the "online dot"). One API process, so memory is enough. */
+  private readonly online = new Map<string, number>();
 
   attach(io: HiveServer): void {
     this.servers.push(io);
+  }
+
+  /** Counts a new app socket; true if the user just came online. */
+  markOnline(userId: string): boolean {
+    const n = (this.online.get(userId) ?? 0) + 1;
+    this.online.set(userId, n);
+    return n === 1;
+  }
+
+  /** Counts a closed app socket; true if that was the user's last one. */
+  markOffline(userId: string): boolean {
+    const n = (this.online.get(userId) ?? 0) - 1;
+    if (n > 0) {
+      this.online.set(userId, n);
+      return false;
+    }
+    this.online.delete(userId);
+    return n === 0;
+  }
+
+  isOnline(userId: string): boolean {
+    return this.online.has(userId);
   }
 
   toUser(userId: string, event: string, payload: unknown): void {
@@ -43,5 +67,6 @@ export class Realtime {
   async close(): Promise<void> {
     await Promise.all(this.servers.map((io) => io.close()));
     this.servers.length = 0;
+    this.online.clear();
   }
 }

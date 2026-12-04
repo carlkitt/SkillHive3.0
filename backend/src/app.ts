@@ -15,8 +15,12 @@ import type { Logger } from './lib/logger.js';
 import { registerAuthRoutes } from './modules/auth/auth.routes.js';
 import { registerBookingRoutes } from './modules/bookings/bookings.routes.js';
 import { registerCatalogRoutes } from './modules/catalog/catalog.routes.js';
+import { registerChatRoutes } from './modules/chat/chat.routes.js';
 import { registerFileRoutes } from './modules/files/files.routes.js';
+import { registerGamificationRoutes } from './modules/gamification/gamification.routes.js';
+import { registerNotificationRoutes } from './modules/notifications/notifications.routes.js';
 import { registerRegistrationRoutes } from './modules/registrations/registrations.routes.js';
+import { registerReviewRoutes } from './modules/reviews/reviews.routes.js';
 import { registerTutorRoutes } from './modules/tutor/tutor.routes.js';
 import { registerUserRoutes } from './modules/users/users.routes.js';
 import { registerPaymentPages } from './modules/wallet/payment-pages.js';
@@ -68,6 +72,10 @@ export function createApp({ deps, audience }: AppOptions): express.Express {
     registerTutorRoutes(deps, routes);
     registerWalletRoutes(deps, routes, limits);
     registerBookingRoutes(deps, routes);
+    registerReviewRoutes(deps, routes);
+    registerChatRoutes(deps, routes);
+    registerNotificationRoutes(deps, routes);
+    registerGamificationRoutes(deps, routes);
   }
 
   app.use('/api/v1', limits.api, routes.router);

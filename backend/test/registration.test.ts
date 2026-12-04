@@ -4,6 +4,10 @@ import sharp from 'sharp';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AuditLog } from '../src/models/audit-log.js';
+import { Mission } from '../src/models/mission.js';
+import { MissionProgress } from '../src/models/mission-progress.js';
+import { Notification } from '../src/models/notification.js';
+import { PointsEntry } from '../src/models/points-entry.js';
 import { ReconciliationLog } from '../src/models/reconciliation-log.js';
 import { Registration } from '../src/models/registration.js';
 import { User } from '../src/models/user.js';
@@ -186,6 +190,28 @@ describe('admin review', () => {
     const pepe = await User.findById(userId).lean();
     expect(String(pepe?.referral?.referredBy)).toBe(String(maria!._id));
     expect(pepe?.roles).toEqual(['learner']); // an Apprentice Bee sign-up
+
+    // Maria hears about it, and her "Refer a friend" mission counts it; no points by default (Q6).
+    expect(await Notification.findOne({ user: maria!._id, type: 'referral.joined' }).lean()).toMatchObject({
+      body: 'Jose Rizal Mercado signed up with your referral code.',
+    });
+    const refer = await Mission.findOne({ key: 'weekly-refer' }).lean();
+    expect(await MissionProgress.findOne({ user: maria!._id, mission: refer!._id }).lean()).toMatchObject({ count: 1 });
+    expect((await User.findById(maria!._id).lean())!.points).toBe(0);
+  });
+
+  it('pays referral points when REFERRAL_REWARD_POINTS is set', async () => {
+    const rewarding = { ...t.deps, config: { ...t.config, business: { ...t.config.business, referralRewardPoints: 30 } } };
+    const maria = await User.findOne({ username: 'maria.clara' }).lean();
+    const res = await register(form({ studentId: '202400013', fullName: 'Emilio Aguinaldo', username: 'emilio', referralCode: maria!.referral!.code! }));
+    const { userId } = await approveRegistration(rewarding, (res.body as { registration: { id: string } }).registration.id, review());
+
+    expect((await User.findById(maria!._id).lean())!.points).toBe(30);
+    expect(await PointsEntry.find({ user: maria!._id }).lean()).toEqual([
+      expect.objectContaining({ delta: 30, reason: 'referral', idempotencyKey: `referral:${String(userId)}`, balanceAfter: 30 }),
+    ]);
+    const note = await Notification.findOne({ user: maria!._id, type: 'referral.joined', 'data.userId': String(userId) }).lean();
+    expect(note!.body).toBe('Emilio Aguinaldo signed up with your referral code. +30 points for you.');
   });
 
   it('rejection needs a note, which the applicant sees; they may then sign up again', async () => {

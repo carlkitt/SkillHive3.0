@@ -114,7 +114,7 @@ describe('user lookup ("add friend")', () => {
     const res = await lookup('ana.reyes');
     const user = (res.body as { users: Record<string, unknown>[] }).users[0]!;
     expect(Object.keys(user).sort()).toEqual(
-      ['avatarUrl', 'beeType', 'college', 'course', 'fullName', 'id', 'initials', 'level', 'roles', 'username', 'yearLevel'].sort(),
+      ['avatarUrl', 'beeType', 'college', 'course', 'equipped', 'fullName', 'id', 'initials', 'level', 'roles', 'username', 'yearLevel'].sort(),
     );
   });
 

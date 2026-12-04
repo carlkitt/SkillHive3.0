@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { withTransaction } from '../src/db/connect.js';
 import { AuditLog } from '../src/models/audit-log.js';
 import { HoneyTransaction } from '../src/models/honey-transaction.js';
+import { Notification } from '../src/models/notification.js';
 import { User } from '../src/models/user.js';
 import { markCashoutPaid, rejectCashout } from '../src/modules/wallet/cashouts.service.js';
 import { localDate, payoutDateFor } from '../src/modules/wallet/money.js';
@@ -211,6 +212,9 @@ describe('paying out and rejecting (admin service)', () => {
     });
     const line = await HoneyTransaction.findOne({ idempotencyKey: `cashout:${id}:returned` }).lean();
     expect(line).toMatchObject({ type: 'cashout_returned', amount: 120, cashableDelta: 120, heldDelta: -120 });
+    expect(await Notification.findOne({ user: mariaId, type: 'cashout.rejected' }).lean()).toMatchObject({
+      body: 'Your 120 Honey cash-out was turned down: GCash name does not match. The Honey is back in your wallet.',
+    });
 
     await expect(rejectCashout(t.deps, adminId, new Types.ObjectId(id), { reason: 'again, twice' })).rejects.toMatchObject({
       code: 'cashout_closed',
@@ -240,6 +244,9 @@ describe('paying out and rejecting (admin service)', () => {
       heldDelta: -150,
     });
     await expect(markCashoutPaid(t.deps, adminId, id, { gcashReference: '1234567890' })).rejects.toMatchObject({ code: 'cashout_closed' });
+    const sentNote = await Notification.findOne({ user: mariaId, type: 'cashout.paid' }).lean();
+    expect(sentNote).toMatchObject({ title: 'Cash-out sent', data: { cashoutId: pending.id } });
+    expect(sentNote!.body).toMatch(/^₱[\d,.]+ was sent to your GCash \(reference 1234567890\)\.$/);
 
     const summary = await as(maria).get('/tutor/summary');
     expect(summary.body).toMatchObject({ nextPayout: null, pendingCashouts: { count: 0, honey: 0 } });
