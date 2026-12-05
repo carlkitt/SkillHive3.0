@@ -1,5 +1,6 @@
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
+import { randomToken } from '../../lib/crypto.js';
 
 export const hashPassword = (plain: string, rounds: number): Promise<string> => bcrypt.hash(plain, rounds);
 export const verifyPassword = (plain: string, hash: string): Promise<boolean> => bcrypt.compare(plain, hash);
@@ -30,3 +31,11 @@ export const passwordSchema = z
   .min(8, 'Use at least 8 characters.')
   .refine((v) => Buffer.byteLength(v, 'utf8') <= 72, 'Use at most 72 characters.')
   .refine((v) => /\p{L}/u.test(v) && /\p{N}/u.test(v), 'Use at least one letter and one number.');
+
+/** A one-time password for a new or reset account (16 characters); the owner must change it at first login. */
+export function temporaryPassword(): string {
+  for (;;) {
+    const candidate = randomToken(12);
+    if (passwordSchema.safeParse(candidate).success) return candidate;
+  }
+}

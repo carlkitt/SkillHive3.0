@@ -24,6 +24,11 @@ export interface PointsMovement {
   key: string;
   ref?: { kind: string; id: Types.ObjectId };
   note?: string;
+  /**
+   * Reverses an earlier gain that should never have happened (an undone sign-up's referral),
+   * so `pointsEarned` falls back as well. Spending never lowers it.
+   */
+  takeBack?: boolean;
 }
 
 export function notEnoughPoints(need: number, points: number): AppError {
@@ -31,9 +36,14 @@ export function notEnoughPoints(need: number, points: number): AppError {
 }
 
 export async function changePoints(session: ClientSession, m: PointsMovement): Promise<{ points: number; pointsEarned: number }> {
+  const takeBack = m.takeBack === true && m.delta < 0;
   const user = await User.findOneAndUpdate(
-    { _id: m.userId, ...(m.delta < 0 ? { points: { $gte: -m.delta } } : {}) },
-    { $inc: { points: m.delta, pointsEarned: Math.max(0, m.delta) } },
+    {
+      _id: m.userId,
+      ...(m.delta < 0 ? { points: { $gte: -m.delta } } : {}),
+      ...(takeBack ? { pointsEarned: { $gte: -m.delta } } : {}),
+    },
+    { $inc: { points: m.delta, pointsEarned: takeBack ? m.delta : Math.max(0, m.delta) } },
     { session, returnDocument: 'after', projection: { points: 1, pointsEarned: 1 } },
   ).lean();
   if (!user) {

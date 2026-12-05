@@ -9,7 +9,7 @@ import type { MissionPeriod } from '../../models/mission.js';
 const pad = (n: number) => String(n).padStart(2, '0');
 
 /** "YYYY-MM-DD" moved by `days` (calendar arithmetic only). */
-function shiftDate(date: string, days: number): string {
+export function shiftDate(date: string, days: number): string {
   const [y, m, d] = date.split('-').map(Number) as [number, number, number];
   const t = new Date(Date.UTC(y, m - 1, d + days));
   return `${t.getUTCFullYear()}-${pad(t.getUTCMonth() + 1)}-${pad(t.getUTCDate())}`;

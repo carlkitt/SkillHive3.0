@@ -9,6 +9,7 @@ import { toPage, type Page, type PageQuery } from '../../http/validate.js';
 import { HoneyTransaction, type HoneyTransactionDoc, type HoneyTxType } from '../../models/honey-transaction.js';
 import { User } from '../../models/user.js';
 import { recordAudit } from '../audit/audit.service.js';
+import { notify } from '../notifications/notifications.service.js';
 
 /**
  * The only code that changes Honey balances (BUILD_PLAN §7 rule 2). A wallet has three parts:
@@ -187,7 +188,7 @@ export async function listTransactions(userId: string, query: PageQuery): Promis
 }
 
 // ---------------------------------------------------------------------------------------------
-// Admin tools (routes come with the admin API, Phase 7)
+// Admin tools (routes: POST /admin/users/:id/honey-adjust and GET /admin/ledger-audit)
 
 export const adjustHoneySchema = z.object({
   userId: z.string(),
@@ -231,6 +232,13 @@ export async function adjustHoney(
     return after;
   });
   deps.realtime.toUser(input.userId, 'wallet:updated', { wallet });
+  const amount = Math.abs(input.honey);
+  await notify(deps, input.userId, {
+    type: 'wallet.adjusted',
+    title: input.honey > 0 ? `+${amount} Honey from SkillHive` : `${amount} Honey taken off by SkillHive`,
+    body: `Balance correction: ${input.reason}`,
+    data: { balance: wallet.balance },
+  });
   return wallet;
 }
 

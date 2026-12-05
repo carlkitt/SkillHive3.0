@@ -9,7 +9,7 @@ import type { Audience, Deps } from './deps.js';
 import { createAuthGuards } from './http/auth-guard.js';
 import { createRateLimits } from './http/rate-limit.js';
 import { Routes, type RouteInfo } from './http/routes.js';
-import { MAX_IMAGE_BYTES } from './http/upload.js';
+import { MAX_UPLOAD_BYTES } from './http/upload.js';
 import { AppError } from './lib/errors.js';
 import type { Logger } from './lib/logger.js';
 import { registerAuthRoutes } from './modules/auth/auth.routes.js';
@@ -18,7 +18,8 @@ import { registerCatalogRoutes } from './modules/catalog/catalog.routes.js';
 import { registerChatRoutes } from './modules/chat/chat.routes.js';
 import { registerFileRoutes } from './modules/files/files.routes.js';
 import { registerGamificationRoutes } from './modules/gamification/gamification.routes.js';
-import { registerAdminLiveRoutes, registerLiveRoutes } from './modules/live/live.routes.js';
+import { registerAdminRoutes } from './modules/admin/admin.routes.js';
+import { registerLiveRoutes } from './modules/live/live.routes.js';
 import { registerNotificationRoutes } from './modules/notifications/notifications.routes.js';
 import { registerRegistrationRoutes } from './modules/registrations/registrations.routes.js';
 import { registerReviewRoutes } from './modules/reviews/reviews.routes.js';
@@ -67,6 +68,8 @@ export function createApp({ deps, audience }: AppOptions): express.Express {
   registerAuthRoutes(deps, routes, audience, limits);
   registerUserRoutes(deps, routes, audience);
   registerFileRoutes(deps, routes, audience);
+  // The bell: in both apps (admins get cash-out alerts and the Sunday payout list).
+  registerNotificationRoutes(deps, routes);
   if (audience === 'app') {
     registerRegistrationRoutes(deps, routes, limits);
     registerCatalogRoutes(deps, routes);
@@ -75,11 +78,10 @@ export function createApp({ deps, audience }: AppOptions): express.Express {
     registerBookingRoutes(deps, routes);
     registerReviewRoutes(deps, routes);
     registerChatRoutes(deps, routes);
-    registerNotificationRoutes(deps, routes);
     registerGamificationRoutes(deps, routes);
     registerLiveRoutes(deps, routes);
   } else {
-    registerAdminLiveRoutes(deps, routes);
+    registerAdminRoutes(deps, routes);
   }
 
   app.use('/api/v1', limits.api, routes.router);
@@ -117,8 +119,8 @@ function errorHandler(logger: Logger): ErrorRequestHandler {
     }
     if (err instanceof multer.MulterError) {
       if (err.code === 'LIMIT_FILE_SIZE') {
-        const mb = MAX_IMAGE_BYTES / (1024 * 1024);
-        res.status(413).json({ error: { code: 'file_too_large', message: `Photos must be ${mb} MB or smaller.` } });
+        const mb = MAX_UPLOAD_BYTES / (1024 * 1024);
+        res.status(413).json({ error: { code: 'file_too_large', message: `Files must be ${mb} MB or smaller.` } });
       } else {
         res.status(400).json({ error: { code: 'invalid_upload', message: 'The upload was not in the expected form.' } });
       }

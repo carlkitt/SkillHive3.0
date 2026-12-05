@@ -4,14 +4,14 @@ import sharp from 'sharp';
 import { AppError, badRequest } from '../../lib/errors.js';
 import { randomToken } from '../../lib/crypto.js';
 
-export const FILE_KINDS = ['avatars', 'ids', 'receipts'] as const;
+export const FILE_KINDS = ['avatars', 'ids', 'receipts', 'shop'] as const;
 export type FileKind = (typeof FILE_KINDS)[number];
 
 export interface ImagePreset {
   kind: FileKind;
   width: number;
   height: number;
-  /** cover: crop to fill (avatars) · inside: shrink to fit, keep everything (ID photos, receipts). */
+  /** cover: crop to fill (avatars) · inside: shrink to fit, keep everything (ID photos, receipts, shop art). */
   fit: 'cover' | 'inside';
   quality: number;
 }
@@ -20,6 +20,8 @@ export const IMAGE_PRESETS = {
   avatar: { kind: 'avatars', width: 512, height: 512, fit: 'cover', quality: 82 },
   idPhoto: { kind: 'ids', width: 1600, height: 1600, fit: 'inside', quality: 85 },
   receipt: { kind: 'receipts', width: 1600, height: 2400, fit: 'inside', quality: 85 },
+  // Borders and badges drawn over the hexagon avatar; WebP keeps their transparency.
+  shopItem: { kind: 'shop', width: 512, height: 512, fit: 'inside', quality: 90 },
 } as const satisfies Record<string, ImagePreset>;
 
 const ACCEPTED_FORMATS = new Set(['jpeg', 'png', 'webp']);

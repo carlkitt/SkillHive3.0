@@ -1,6 +1,7 @@
 import type { Deps } from '../deps.js';
 import { autoCloseSlots, sendReminders } from '../modules/bookings/bookings.service.js';
 import { localDate, localParts } from '../modules/wallet/money.js';
+import { sendCashoutSummary } from '../modules/wallet/admin-money.service.js';
 import { reconcileTopups } from '../modules/wallet/topups.service.js';
 import { auditLedger } from '../modules/wallet/wallet.service.js';
 
@@ -51,6 +52,15 @@ export const JOBS: Job[] = [
     async run(deps) {
       const sent = await sendReminders(deps);
       if (sent) deps.logger.info({ sent }, 'slot reminders sent');
+    },
+  },
+  {
+    name: 'cashout-summary',
+    // Sundays at 07:00 Manila: payout day.
+    due: (now, lastRun, deps) => localParts(now, deps.config.timezone).weekday === 0 && dailyAt('07:00')(now, lastRun, deps),
+    async run(deps) {
+      const summary = await sendCashoutSummary(deps);
+      if (summary.sent) deps.logger.info({ due: summary.due, overdue: summary.overdue }, 'Sunday cash-out summary sent to admins');
     },
   },
   {

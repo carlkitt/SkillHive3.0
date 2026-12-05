@@ -74,6 +74,21 @@ describe('route table', () => {
     for (const route of adminOnly) expect(publicPaths.has(route.fullPath), route.fullPath).toBe(false);
   });
 
+  it('on the public listener every admin route answers 404, signed in or not', async () => {
+    // (Admin accounts can't sign in here at all; a student's token is the strongest one this listener issues.)
+    await createTestUser(t.deps, { username: 'sec.public.learner' });
+    const { accessToken } = await loginAs(t.app, 'sec.public.learner');
+    const adminOnly = routeTable(t.adminApp).filter((r) => r.roles?.includes('admin'));
+    expect(adminOnly.length).toBeGreaterThan(40);
+    for (const route of adminOnly) {
+      const label = `${route.method.toUpperCase()} ${route.fullPath}`;
+      expect((await send(t.app, route)).status, label).toBe(404);
+      const res = await send(t.app, route, accessToken);
+      expect(res.status, label).toBe(404);
+      expect((res.body as ErrorBody).error.code, label).toBe('not_found');
+    }
+  });
+
   it('every private route on the admin listener refuses a signed-in learner', async () => {
     // A learner can't get an admin-listener token at all; forge the closest thing: an admin
     // who is demoted after logging in.

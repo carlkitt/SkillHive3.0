@@ -78,6 +78,7 @@ export async function submitRegistration(
     const [registration] = await Registration.create([
       { ...fields, passwordHash, idPhotoPath, rosterMatches: matches, bestScore, status: 'pending' },
     ]);
+    deps.realtime.toAdmins('registration:new', { id: String(registration!._id), bestScore });
     return { id: String(registration!._id), status: 'pending', submittedAt: registration!.createdAt.toISOString() };
   } catch (err) {
     await deps.storage.remove(idPhotoPath);
@@ -137,7 +138,9 @@ export async function approveInSession(
   if (!reg) throw notFound('Sign-up not found.');
   if (reg.status !== 'pending') throw conflict('registration_not_pending', 'This sign-up was already reviewed.');
 
-  const roster = review.rosterId ? await RosterStudent.findById(review.rosterId).session(session).lean() : null;
+  // An entry the admin linked by hand ("Link other entry") counts unless another is picked now.
+  const rosterId = review.rosterId ?? reg.linkedRoster ?? undefined;
+  const roster = rosterId ? await RosterStudent.findById(rosterId).session(session).lean() : null;
   if (review.rosterId && !roster) throw notFound('Roster entry not found.');
 
   const referrer = reg.referralCode
@@ -200,7 +203,13 @@ export async function approveInSession(
       actorRoles: ['admin'],
       action: 'registration.approved',
       target: { kind: 'registration', id: reg._id },
-      details: { userId: String(userId), username: reg.username, bestScore: reg.bestScore, tutor: reg.wantsToTutor },
+      details: {
+        userId: String(userId),
+        username: reg.username,
+        bestScore: reg.bestScore,
+        tutor: reg.wantsToTutor,
+        ...(review.batchId ? { batchId: String(review.batchId) } : {}),
+      },
       ...review.meta,
     },
     session,

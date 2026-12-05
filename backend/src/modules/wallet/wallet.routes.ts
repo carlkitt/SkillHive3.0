@@ -2,12 +2,14 @@ import type { Request } from 'express';
 import type { Deps } from '../../deps.js';
 import type { RateLimits } from '../../http/rate-limit.js';
 import type { Routes } from '../../http/routes.js';
-import { authOf, pageSchema, parse } from '../../http/validate.js';
+import { authOf, idParam, pageSchema, parse } from '../../http/validate.js';
+import { sendStoredFile } from '../files/files.routes.js';
 import {
   cashoutListSchema,
   gcashAccountSchema,
   getCashoutAccount,
   listCashouts,
+  ownReceiptPath,
   requestCashout,
   requestCashoutSchema,
   setCashoutAccount,
@@ -60,6 +62,11 @@ export function registerWalletRoutes(deps: Deps, routes: Routes, limits: RateLim
 
   routes.add({ method: 'get', path: '/cashouts', ...tutorOnly }, async (req, res) => {
     res.json(await listCashouts(authOf(req).userId, parse(cashoutListSchema, req.query)));
+  });
+
+  // The GCash receipt an admin attached when paying one of the tutor's own cash-outs.
+  routes.add({ method: 'get', path: '/cashouts/:id/receipt', ...tutorOnly }, async (req, res, next) => {
+    sendStoredFile(deps, await ownReceiptPath(authOf(req).userId, idParam(req)), res, next);
   });
 
   routes.add({ method: 'get', path: '/tutor/summary', ...tutorOnly }, async (req, res) => {

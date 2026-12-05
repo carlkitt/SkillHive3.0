@@ -4,24 +4,32 @@ import { notFound } from '../../lib/errors.js';
 import type { Routes } from '../../http/routes.js';
 import type { FileKind } from './storage.js';
 
+/** Sends a stored "kind/name" file, or 404. Names are checked against the ones we generate. */
+export function sendStoredFile(deps: Deps, stored: string, res: Response, next: NextFunction): void {
+  const file = deps.storage.resolve(stored);
+  if (!file) throw notFound();
+  res.sendFile(file, { headers: { 'Cache-Control': 'private, max-age=86400, immutable' } }, (err) => {
+    if (!err || res.headersSent) return;
+    next((err as { status?: number }).status === 404 ? notFound() : err);
+  });
+}
+
 /**
  * Uploaded files are never served as a public folder: each kind has its own access rule.
- * Avatars: any signed-in user. ID photos: admins, on the admin listener only.
- * (Receipts arrive with cash-outs in Phase 3.)
+ * Avatars and shop art: any signed-in user. ID photos and payout receipts: admins, on the admin
+ * listener only (a tutor opens their own receipt through GET /cashouts/:id/receipt).
  */
 export function registerFileRoutes(deps: Deps, routes: Routes, audience: Audience): void {
   const serve = (kind: FileKind) => (req: { params: { name?: string } }, res: Response, next: NextFunction) => {
-    const file = deps.storage.resolve(`${kind}/${req.params.name ?? ''}`);
-    if (!file) throw notFound();
-    res.sendFile(file, { headers: { 'Cache-Control': 'private, max-age=86400, immutable' } }, (err) => {
-      if (!err || res.headersSent) return;
-      next((err as { status?: number }).status === 404 ? notFound() : err);
-    });
+    sendStoredFile(deps, `${kind}/${req.params.name ?? ''}`, res, next);
   };
 
   routes.add({ method: 'get', path: '/files/avatars/:name', access: 'user' }, serve('avatars'));
+  routes.add({ method: 'get', path: '/files/shop/:name', access: 'user' }, serve('shop'));
 
   if (audience === 'admin') {
-    routes.add({ method: 'get', path: '/files/ids/:name', access: 'roles', roles: ['admin'] }, serve('ids'));
+    const adminOnly = { access: 'roles', roles: ['admin'] } as const;
+    routes.add({ method: 'get', path: '/files/ids/:name', ...adminOnly }, serve('ids'));
+    routes.add({ method: 'get', path: '/files/receipts/:name', ...adminOnly }, serve('receipts'));
   }
 }

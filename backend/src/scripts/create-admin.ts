@@ -13,19 +13,11 @@ import { loadConfig } from '../config/env.js';
 import { connectDatabase, disconnectDatabase } from '../db/connect.js';
 import { initModels } from '../db/models.js';
 import { createDeps } from '../deps.js';
-import { randomToken } from '../lib/crypto.js';
 import { createLogger } from '../lib/logger.js';
 import { recordAudit } from '../modules/audit/audit.service.js';
-import { hashPassword, passwordSchema, usernameSchema } from '../modules/auth/passwords.js';
+import { hashPassword, temporaryPassword, usernameSchema } from '../modules/auth/passwords.js';
 import { revokeAllRefreshTokens } from '../modules/auth/refresh-tokens.js';
 import { User } from '../models/user.js';
-
-function temporaryPassword(): string {
-  for (;;) {
-    const candidate = randomToken(12); // 16 characters
-    if (passwordSchema.safeParse(candidate).success) return candidate;
-  }
-}
 
 async function main(): Promise<void> {
   const { values } = parseArgs({

@@ -3,12 +3,13 @@ import { z } from 'zod';
 import type { Deps } from '../../deps.js';
 import { withTransaction } from '../../db/connect.js';
 import { badRequest, conflict, notFound } from '../../lib/errors.js';
-import { objectIdSchema } from '../../http/validate.js';
+import { objectIdSchema, pageSchema, toPage, type Page } from '../../http/validate.js';
 import { Category } from '../../models/category.js';
 import { User } from '../../models/user.js';
 import { recordAudit } from '../audit/audit.service.js';
+import { notify } from '../notifications/notifications.service.js';
 import type { ReviewContext } from '../registrations/registrations.service.js';
-import { toSelfUser, type SelfUser } from '../users/presenter.js';
+import { toPublicUser, toSelfUser, type PublicUser, type SelfUser } from '../users/presenter.js';
 import { skillsSchema } from './rules.js';
 
 const categoryIdsSchema = z
@@ -108,6 +109,11 @@ export async function approveTutorApplication(
     );
   });
   deps.realtime.toUser(userId, 'tutor_application:updated', { status: 'approved' });
+  await notify(deps, userId, {
+    type: 'tutor_application.approved',
+    title: 'You are now a Forager Bee',
+    body: 'Your tutor application was approved. Create your first session from Your hive.',
+  });
 }
 
 export async function rejectTutorApplication(
@@ -142,6 +148,11 @@ export async function rejectTutorApplication(
     );
   });
   deps.realtime.toUser(userId, 'tutor_application:updated', { status: 'rejected' });
+  await notify(deps, userId, {
+    type: 'tutor_application.rejected',
+    title: 'Tutor application not approved',
+    body: note,
+  });
 }
 
 /** A tutor edits the profile learners see: headline, skills and categories. */
@@ -154,4 +165,53 @@ export async function updateTutorProfile(userId: string, input: z.infer<typeof t
   const user = await User.findOneAndUpdate({ _id: userId, roles: 'tutor' }, { $set: set }, { returnDocument: 'after' }).lean();
   if (!user) throw notFound('Tutor profile not found.');
   return toSelfUser(user);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Admin review queue
+
+export const tutorApplicationListSchema = pageSchema.extend({
+  status: z.enum(['pending', 'approved', 'rejected']).default('pending'),
+});
+
+export interface TutorApplicationView {
+  user: PublicUser & { studentId?: string; sessionsAttended: number };
+  status: string;
+  headline?: string;
+  skills: string[];
+  categories: { id: string; name: string }[];
+  about?: string;
+  submittedAt?: string;
+  review?: { by?: string; at?: string; note?: string };
+}
+
+/** Applications in the order they came in (oldest first while pending), with category names. */
+export async function listTutorApplications(query: z.infer<typeof tutorApplicationListSchema>): Promise<Page<TutorApplicationView>> {
+  const rows = await User.find({ 'tutorApplication.status': query.status })
+    .sort({ 'tutorApplication.submittedAt': query.status === 'pending' ? 1 : -1, _id: 1 })
+    .skip((query.page - 1) * query.limit)
+    .limit(query.limit + 1)
+    .lean();
+  const categoryIds = rows.flatMap((u) => u.tutorApplication?.categories ?? []);
+  const names = new Map(
+    (await Category.find({ _id: { $in: categoryIds } }).select({ name: 1 }).lean()).map((c) => [String(c._id), c.name]),
+  );
+  return toPage(
+    rows.map((u) => {
+      const app = u.tutorApplication!;
+      return {
+        user: { ...toPublicUser(u), studentId: u.studentId ?? undefined, sessionsAttended: u.sessionsAttended ?? 0 },
+        status: app.status!,
+        headline: app.headline ?? undefined,
+        skills: app.skills ?? [],
+        categories: (app.categories ?? []).map((id) => ({ id: String(id), name: names.get(String(id)) ?? 'Removed category' })),
+        about: app.about ?? undefined,
+        submittedAt: app.submittedAt?.toISOString(),
+        review: app.review?.at
+          ? { by: app.review.by ? String(app.review.by) : undefined, at: app.review.at.toISOString(), note: app.review.note ?? undefined }
+          : undefined,
+      };
+    }),
+    query,
+  );
 }

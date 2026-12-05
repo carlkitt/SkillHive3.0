@@ -1,4 +1,5 @@
 import type { Model } from 'mongoose';
+import { Announcement } from '../models/announcement.js';
 import { ApprovalBatch } from '../models/approval-batch.js';
 import { Booking } from '../models/booking.js';
 import { Cart } from '../models/cart.js';
@@ -54,6 +55,7 @@ export const allModels: Model<never>[] = [
   MissionProgress,
   PointsEntry,
   Review,
+  Announcement,
 ] as unknown as Model<never>[];
 
 /** Creates missing collections and indexes. Safe to run on every start; never drops anything. */

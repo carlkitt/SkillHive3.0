@@ -3,6 +3,7 @@ import type { Deps } from '../../deps.js';
 import { notFound } from '../../lib/errors.js';
 import { toPage, type Page, type PageQuery } from '../../http/validate.js';
 import { Notification, type NotificationDoc } from '../../models/notification.js';
+import { User } from '../../models/user.js';
 
 /**
  * The notification list (bell icon). Services call `notify` after their transaction commits;
@@ -43,27 +44,60 @@ export function toNotificationView(n: Pick<NotificationDoc, '_id' | 'type' | 'ti
 
 const unreadCount = (userId: string | Types.ObjectId) => Notification.countDocuments({ user: userId, readAt: null });
 
+/** Announcements reach every user: they are written and pushed this many at a time. */
+const NOTIFY_CHUNK = 500;
+
+async function unreadCounts(userIds: Types.ObjectId[]): Promise<Map<string, number>> {
+  const rows = await Notification.aggregate<{ _id: Types.ObjectId; n: number }>([
+    { $match: { user: { $in: userIds }, readAt: null } },
+    { $group: { _id: '$user', n: { $sum: 1 } } },
+  ]);
+  return new Map(rows.map((r) => [String(r._id), r.n]));
+}
+
 /**
  * Saves a notification for each user and pushes it live. Never throws: a notification that
  * couldn't be saved is logged, and whatever caused it (a booking, a payment) still stands.
+ * Returns how many were saved.
  */
-export async function notify(deps: Deps, users: string | Types.ObjectId | (string | Types.ObjectId)[], input: NotifyInput): Promise<void> {
+export async function notify(
+  deps: Deps,
+  users: string | Types.ObjectId | (string | Types.ObjectId)[],
+  input: NotifyInput,
+): Promise<number> {
   const ids = [...new Set((Array.isArray(users) ? users : [users]).map(String))];
-  if (ids.length === 0) return;
-  try {
-    const data = Object.fromEntries(Object.entries(input.data ?? {}).filter(([, v]) => v !== undefined));
-    const docs = await Notification.insertMany(
-      ids.map((id) => ({ user: new Types.ObjectId(id), type: input.type, title: input.title, body: input.body ?? '', data })),
-    );
-    for (const doc of docs) {
-      const userId = String(doc.user);
-      deps.realtime.toUser(userId, 'notification:new', {
-        notification: toNotificationView(doc.toObject()),
-        unreadCount: await unreadCount(userId),
-      });
+  if (ids.length === 0) return 0;
+  const data = Object.fromEntries(Object.entries(input.data ?? {}).filter(([, v]) => v !== undefined));
+  let saved = 0;
+  for (let i = 0; i < ids.length; i += NOTIFY_CHUNK) {
+    const chunk = ids.slice(i, i + NOTIFY_CHUNK).map((id) => new Types.ObjectId(id));
+    try {
+      const docs = await Notification.insertMany(
+        chunk.map((user) => ({ user, type: input.type, title: input.title, body: input.body ?? '', data })),
+      );
+      saved += docs.length;
+      const counts = await unreadCounts(chunk);
+      for (const doc of docs) {
+        const userId = String(doc.user);
+        deps.realtime.toUser(userId, 'notification:new', {
+          notification: toNotificationView(doc.toObject()),
+          unreadCount: counts.get(userId) ?? 1,
+        });
+      }
+    } catch (err) {
+      deps.logger.warn({ err, type: input.type, users: chunk.length }, 'notification not saved');
     }
+  }
+  return saved;
+}
+
+/** Notifies every active admin (cash-out requests, the Sunday payout list). Never throws. */
+export async function notifyAdmins(deps: Deps, input: NotifyInput): Promise<void> {
+  try {
+    const admins = await User.find({ roles: 'admin', status: 'active' }).select({ _id: 1 }).lean();
+    await notify(deps, admins.map((a) => a._id), input);
   } catch (err) {
-    deps.logger.warn({ err, type: input.type, users: ids.length }, 'notification not saved');
+    deps.logger.warn({ err, type: input.type }, 'admin notification not saved');
   }
 }
 

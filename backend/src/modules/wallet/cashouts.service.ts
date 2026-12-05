@@ -9,7 +9,7 @@ import { User } from '../../models/user.js';
 import { recordAudit } from '../audit/audit.service.js';
 import { verifyPassword } from '../auth/passwords.js';
 import { incomingHoney } from '../bookings/bookings.service.js';
-import { notify } from '../notifications/notifications.service.js';
+import { notify, notifyAdmins } from '../notifications/notifications.service.js';
 import { cashoutCentavos, localDate, payoutDateFor } from './money.js';
 import { getWallet, holdForCashout, releaseHold, type WalletState } from './wallet.service.js';
 
@@ -59,6 +59,8 @@ export interface CashoutView {
   status: CashoutStatus;
   gcashReference?: string;
   hasReceipt: boolean;
+  /** The payout receipt the admin uploaded (the tutor's own copy on the public listener). */
+  receiptUrl: string | null;
   paidAt?: string;
   rejectReason?: string;
   rejectedAt?: string;
@@ -75,6 +77,7 @@ export function toCashoutView(c: CashoutDoc): CashoutView {
     status: c.status,
     gcashReference: c.gcashReference ?? undefined,
     hasReceipt: Boolean(c.receiptPath),
+    receiptUrl: c.receiptPath ? `/api/v1/cashouts/${String(c._id)}/receipt` : null,
     paidAt: c.paidAt?.toISOString(),
     rejectReason: c.rejectReason ?? undefined,
     rejectedAt: c.rejectedAt?.toISOString(),
@@ -172,6 +175,13 @@ export async function requestCashout(deps: Deps, tutorId: string, input: z.infer
   const view = toCashoutView(cashout);
   deps.realtime.toUser(tutorId, 'wallet:updated', { wallet });
   deps.realtime.toAdmins('cashout:new', { cashout: { ...view, tutorId } });
+  const tutor = await User.findById(tutorId).select({ fullName: 1 }).lean();
+  await notifyAdmins(deps, {
+    type: 'cashout.requested',
+    title: 'New cash-out request',
+    body: `${tutor?.fullName ?? 'A tutor'} asked for ₱${formatPesos(view.pesos)} (${view.honey} Honey), paid ${view.payoutDate}.`,
+    data: { cashoutId: view.id },
+  });
   return view;
 }
 
@@ -182,6 +192,16 @@ export async function listCashouts(tutorId: string, query: z.infer<typeof cashou
     .limit(query.limit + 1)
     .lean();
   return toPage(rows.map(toCashoutView), query);
+}
+
+/** "1,234.50" */
+export const formatPesos = (pesos: number) => pesos.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+/** The stored receipt of one of the tutor's own cash-outs, or 404. */
+export async function ownReceiptPath(tutorId: string, cashoutId: Types.ObjectId): Promise<string> {
+  const c = await Cashout.findOne({ _id: cashoutId, tutor: tutorId }).select({ receiptPath: 1 }).lean();
+  if (!c?.receiptPath) throw notFound('Receipt not found.');
+  return c.receiptPath;
 }
 
 /** Why a requested cash-out couldn't be changed. */
@@ -197,7 +217,7 @@ async function explainClosed(id: Types.ObjectId, today: string, forPayment: bool
 
 /**
  * Admin: the pesos were sent (rule 8: from the payout date on). The held Honey leaves the wallet.
- * The admin API (Phase 7) adds the receipt upload and the route.
+ * The receipt (a GCash screenshot) is saved by the admin route before this runs.
  */
 export async function markCashoutPaid(
   deps: Deps,
@@ -281,7 +301,7 @@ async function announce(deps: Deps, cashout: CashoutDoc, wallet: WalletState): P
   const tutorId = String(cashout.tutor);
   deps.realtime.toUser(tutorId, 'cashout:updated', { cashout: toCashoutView(cashout) });
   deps.realtime.toUser(tutorId, 'wallet:updated', { wallet });
-  const pesos = (cashout.pesoCentavos / 100).toLocaleString('en-PH', { minimumFractionDigits: 2 });
+  const pesos = formatPesos(cashout.pesoCentavos / 100);
   if (cashout.status === 'paid') {
     await notify(deps, tutorId, {
       type: 'cashout.paid',
