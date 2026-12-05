@@ -58,11 +58,13 @@ export interface SlotView {
   seatsLeft: number;
   full: boolean;
   status: string;
+  /** When the tutor went live (live and finished slots). */
+  liveStartedAt?: string;
 }
 
 type SlotRow = Pick<
   SlotDoc,
-  '_id' | 'session' | 'startsAt' | 'endsAt' | 'topic' | 'mode' | 'venue' | 'capacity' | 'bookedCount' | 'status'
+  '_id' | 'session' | 'startsAt' | 'endsAt' | 'topic' | 'mode' | 'venue' | 'capacity' | 'bookedCount' | 'status' | 'liveStartedAt'
 >;
 
 export function toSlotView(s: SlotRow): SlotView {
@@ -79,6 +81,7 @@ export function toSlotView(s: SlotRow): SlotView {
     seatsLeft,
     full: seatsLeft === 0,
     status: s.status,
+    liveStartedAt: s.liveStartedAt?.toISOString(),
   };
 }
 

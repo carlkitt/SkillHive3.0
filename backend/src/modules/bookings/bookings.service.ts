@@ -5,13 +5,15 @@ import { withTransaction } from '../../db/connect.js';
 import { duplicateKeyField } from '../../db/errors.js';
 import { conflict, notFound } from '../../lib/errors.js';
 import { objectIdSchema, pageSchema, toPage, type Page } from '../../http/validate.js';
-import { Booking, type BookingDoc, type BookingStatus } from '../../models/booking.js';
+import { Booking, type BookingDoc, type BookingStatus, type CancelledBy } from '../../models/booking.js';
 import { Category } from '../../models/category.js';
 import { Slot, type SlotDoc } from '../../models/slot.js';
 import { TutoringSession } from '../../models/tutoring-session.js';
 import { User } from '../../models/user.js';
+import { recordAudit, type AuditEntry } from '../audit/audit.service.js';
 import { TUTOR_PUBLIC_FIELDS, toSlotView, type SlotView } from '../catalog/presenter.js';
 import { track } from '../gamification/missions.service.js';
+import { closeVideoRoom } from '../live/video.js';
 import { addXp, announceLevelUps, type LevelUp } from '../gamification/points.service.js';
 import { notify } from '../notifications/notifications.service.js';
 import { reviewsForBookings } from '../reviews/reviews.service.js';
@@ -376,7 +378,7 @@ interface Refunded {
 async function refundInSession(
   session: ClientSession,
   bookingId: Types.ObjectId,
-  outcome: { status: 'cancelled' | 'declined'; by: 'learner' | 'tutor' | 'system'; reason?: string },
+  outcome: { status: 'cancelled' | 'declined'; by: CancelledBy; reason?: string },
   now: Date,
 ): Promise<Refunded | null> {
   const booking = await Booking.findOneAndUpdate(
@@ -417,6 +419,7 @@ async function refundInSession(
 function refundNote(outcome: { status: string; by: string }): string {
   if (outcome.by === 'learner') return 'Refund: you cancelled';
   if (outcome.by === 'system') return 'Refund: the session didn’t start';
+  if (outcome.by === 'admin') return 'Refund: SkillHive stopped the session';
   return outcome.status === 'declined' ? 'Refund: the tutor declined' : 'Refund: the tutor cancelled';
 }
 
@@ -435,7 +438,9 @@ async function announceRefunds(deps: Deps, refunds: Refunded[]): Promise<void> {
     const why =
       booking.cancelledBy === 'system'
         ? `${title} (${when}) didn’t start.`
-        : booking.status === 'declined'
+        : booking.cancelledBy === 'admin'
+          ? because(`SkillHive stopped ${title} (${when})`)
+          : booking.status === 'declined'
           ? because(`The tutor can’t take you for ${title} (${when})`)
           : because(`${title} (${when}) was cancelled by the tutor`);
     const refund = booking.paidHoney > 0 ? ` ${booking.paidHoney} Honey is back in your wallet.` : '';
@@ -493,17 +498,22 @@ export async function declineBooking(
 }
 
 /**
- * Cancels a scheduled slot and refunds everyone booked on it: by the tutor, or by the system
- * when the tutor never started it (Q2). `tutorId` limits it to that tutor's slot.
+ * Cancels a slot and refunds everyone booked on it: a scheduled slot by the tutor, or by the
+ * system when the tutor never started it (Q2); a live one only by an admin stopping it (Phase 6),
+ * which is audited in the same transaction. `tutorId` limits it to that tutor's slot.
  */
 export async function cancelSlotWithRefunds(
   deps: Deps,
-  input: { slotId: Types.ObjectId; tutorId?: string; by: 'tutor' | 'system'; reason?: string },
+  input: { slotId: Types.ObjectId; tutorId?: string; by: 'tutor' | 'system' | 'admin'; reason?: string; audit?: AuditEntry },
 ): Promise<{ slot: SlotDoc; refunded: number }> {
   const now = deps.now();
   const { slot, refunds } = await withTransaction(async (session) => {
     const cancelled = await Slot.findOneAndUpdate(
-      { _id: input.slotId, ...(input.tutorId ? { tutor: input.tutorId } : {}), status: 'scheduled' },
+      {
+        _id: input.slotId,
+        ...(input.tutorId ? { tutor: input.tutorId } : {}),
+        status: input.by === 'admin' ? { $in: ['scheduled', 'live'] } : 'scheduled',
+      },
       { $set: { status: 'cancelled', cancelledAt: now, ...(input.reason ? { cancelReason: input.reason } : {}) } },
       { session, returnDocument: 'after' },
     ).lean();
@@ -520,12 +530,17 @@ export async function cancelSlotWithRefunds(
       const r = await refundInSession(session, _id, { status: 'cancelled', by: input.by, reason: input.reason }, now);
       if (r) results.push(r);
     }
+    if (input.audit) {
+      await recordAudit({ ...input.audit, details: { ...input.audit.details, refunded: results.length } }, session);
+    }
     return { slot: cancelled, refunds: results };
   });
+  await closeVideoRoom(deps, slot.roomName);
   await announceRefunds(deps, refunds);
   for (const { booking } of refunds) {
     deps.realtime.toUser(String(booking.learner), 'slot:cancelled', { slotId: String(slot._id), reason: input.reason });
   }
+  if (slot.liveStartedAt) deps.realtime.toAdmins('slot:ended', { slotId: String(slot._id) });
   return { slot: (await Slot.findById(slot._id).lean()) ?? slot, refunded: refunds.length };
 }
 
@@ -534,12 +549,13 @@ export async function cancelSlotWithRefunds(
 
 /**
  * Ends a live slot: every held booking is completed and the tutor earns its full price (rule 6:
- * what the learner paid plus the voucher discount SkillHive funds), as cashable Honey. Phase 6's
- * End button calls this; so does the auto-close job (Q3).
+ * what the learner paid plus the voucher discount SkillHive funds), as cashable Honey. The tutor's
+ * End button calls this, so do the auto-close job (Q3) and an admin ending a session (audited in
+ * the same transaction). Afterwards the video room is closed.
  */
 export async function completeSlot(
   deps: Deps,
-  input: { slotId: Types.ObjectId; tutorId?: string },
+  input: { slotId: Types.ObjectId; tutorId?: string; audit?: AuditEntry },
 ): Promise<{ slot: SlotDoc; completed: number; earnedHoney: number; wallet?: WalletState }> {
   const now = deps.now();
   const result = await withTransaction(async (session) => {
@@ -592,11 +608,17 @@ export async function completeSlot(
       await TutoringSession.updateOne({ _id: slot.session }, { $inc: { completedCount: 1 } }, { session });
       if (xpPerSessionTaught > 0) levelUps.push((await addXp(deps, session, slot.tutor, xpPerSessionTaught)).levelUp);
     }
+    if (input.audit) {
+      await recordAudit({ ...input.audit, details: { ...input.audit.details, completed: completed.length, earnedHoney } }, session);
+    }
     return { slot, title: ts?.title ?? 'Your session', completed, earnedHoney, wallet, levelUps };
   });
 
   const tutorId = String(result.slot.tutor);
   const slotId = String(result.slot._id);
+  await closeVideoRoom(deps, result.slot.roomName);
+  deps.realtime.toUser(tutorId, 'slot:ended', { slotId });
+  deps.realtime.toAdmins('slot:ended', { slotId });
   if (result.wallet) deps.realtime.toUser(tutorId, 'wallet:updated', { wallet: result.wallet });
   for (const b of result.completed) {
     deps.realtime.toUser(String(b.learner), 'slot:ended', { slotId });
@@ -714,8 +736,8 @@ export async function autoCloseSlots(deps: Deps): Promise<{ cancelled: number; c
 const REMINDER_MINUTES = 15;
 
 /**
- * Every minute: tells the tutor and every booked learner 15 minutes before a slot starts, once.
- * (Phase 5 also stores it in the notifications list.)
+ * Every minute: tells the tutor and every booked learner 15 minutes before a slot starts, once,
+ * live and in their notifications.
  */
 export async function sendReminders(deps: Deps): Promise<number> {
   const now = deps.now();

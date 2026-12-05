@@ -160,6 +160,13 @@ const envSchema = z
         message: 'TOPUP_MIN_PESOS and TOPUP_MAX_PESOS must be multiples of TOPUP_STEP_PESOS',
       });
     }
+    const livekit = [env.LIVEKIT_URL, env.LIVEKIT_API_KEY, env.LIVEKIT_API_SECRET].filter(Boolean).length;
+    if (livekit > 0 && livekit < 3) {
+      ctx.addIssue({ code: 'custom', path: ['LIVEKIT_URL'], message: 'Set LIVEKIT_URL, LIVEKIT_API_KEY and LIVEKIT_API_SECRET together' });
+    }
+    if (env.LIVEKIT_URL && !/^wss?:\/\/[^/\s]+/i.test(env.LIVEKIT_URL)) {
+      ctx.addIssue({ code: 'custom', path: ['LIVEKIT_URL'], message: 'LIVEKIT_URL must be the wss:// address, e.g. wss://your-project.livekit.cloud' });
+    }
     if (env.TOPUP_MIN_PESOS > env.TOPUP_MAX_PESOS) {
       ctx.addIssue({ code: 'custom', path: ['TOPUP_MAX_PESOS'], message: 'TOPUP_MAX_PESOS is below TOPUP_MIN_PESOS' });
     }

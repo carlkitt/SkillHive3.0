@@ -18,6 +18,7 @@ import { registerCatalogRoutes } from './modules/catalog/catalog.routes.js';
 import { registerChatRoutes } from './modules/chat/chat.routes.js';
 import { registerFileRoutes } from './modules/files/files.routes.js';
 import { registerGamificationRoutes } from './modules/gamification/gamification.routes.js';
+import { registerAdminLiveRoutes, registerLiveRoutes } from './modules/live/live.routes.js';
 import { registerNotificationRoutes } from './modules/notifications/notifications.routes.js';
 import { registerRegistrationRoutes } from './modules/registrations/registrations.routes.js';
 import { registerReviewRoutes } from './modules/reviews/reviews.routes.js';
@@ -76,6 +77,9 @@ export function createApp({ deps, audience }: AppOptions): express.Express {
     registerChatRoutes(deps, routes);
     registerNotificationRoutes(deps, routes);
     registerGamificationRoutes(deps, routes);
+    registerLiveRoutes(deps, routes);
+  } else {
+    registerAdminLiveRoutes(deps, routes);
   }
 
   app.use('/api/v1', limits.api, routes.router);

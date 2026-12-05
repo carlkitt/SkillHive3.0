@@ -46,6 +46,15 @@ describe('loadConfig', () => {
 
   it('requires PayMongo and LiveKit keys in production', () => {
     expect(() => loadConfig({ ...baseTestEnv, NODE_ENV: 'production' })).toThrow(/PAYMONGO_SECRET_KEY/);
+    expect(() => loadConfig({ ...baseTestEnv, NODE_ENV: 'production' })).toThrow(/LIVEKIT_API_SECRET/);
+  });
+
+  it('takes the three LiveKit settings together, with the wss:// address', () => {
+    const livekit = { LIVEKIT_URL: 'wss://skillhive.livekit.cloud', LIVEKIT_API_KEY: 'APIkey', LIVEKIT_API_SECRET: 'secret' };
+    expect(testConfig(livekit).livekit).toEqual({ url: 'wss://skillhive.livekit.cloud', apiKey: 'APIkey', apiSecret: 'secret' });
+    expect(testConfig().livekit).toEqual({ url: undefined, apiKey: undefined, apiSecret: undefined });
+    expect(() => testConfig({ LIVEKIT_URL: livekit.LIVEKIT_URL, LIVEKIT_API_KEY: 'APIkey' })).toThrow(/together/);
+    expect(() => testConfig({ ...livekit, LIVEKIT_URL: 'https://skillhive.livekit.cloud' })).toThrow(/wss:\/\//);
   });
 
   it('rejects top-up settings that would create fractional Honey', () => {

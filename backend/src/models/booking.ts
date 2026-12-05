@@ -7,7 +7,9 @@ export type BookingStatus = (typeof BOOKING_STATUSES)[number];
 export const ESCROW_STATES = ['held', 'released', 'refunded'] as const;
 export type EscrowState = (typeof ESCROW_STATES)[number];
 
-export const CANCELLED_BY = ['learner', 'tutor', 'system'] as const;
+/** system: the tutor never started (Q2) · admin: SkillHive stopped a session (Phase 6). */
+export const CANCELLED_BY = ['learner', 'tutor', 'system', 'admin'] as const;
+export type CancelledBy = (typeof CANCELLED_BY)[number];
 
 /**
  * One learner's seat in one slot (proposal: "one booking, one document"): the Honey price
