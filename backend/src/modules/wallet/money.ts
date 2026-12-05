@@ -86,6 +86,25 @@ export function localDate(at: Date, timeZone: string): string {
 }
 
 /**
+ * The moment the wall clock of `timeZone` shows `date` ("YYYY-MM-DD") at `time` ("HH:mm").
+ * Found by guessing UTC and correcting by the zone's offset at the guess (twice, so a guess on
+ * the other side of a daylight-saving change still lands; Manila has none).
+ */
+export function zonedDateTime(date: string, time: string, timeZone: string): Date {
+  const [y, mo, d] = date.split('-').map(Number) as [number, number, number];
+  const [h, mi] = time.split(':').map(Number) as [number, number];
+  const wanted = Date.UTC(y, mo - 1, d, h, mi);
+  let at = wanted;
+  for (let i = 0; i < 2; i++) {
+    const p = localParts(new Date(at), timeZone);
+    const [ph, pm] = p.time.split(':').map(Number) as [number, number];
+    const shown = Date.UTC(p.year, p.month - 1, p.day, ph, pm);
+    at += wanted - shown;
+  }
+  return new Date(at);
+}
+
+/**
  * The Sunday a cash-out requested at `at` is paid (rule 8): Monday to Saturday → that week's
  * Sunday; a Saturday request after the cut-off, or any Sunday request → the Sunday after.
  */

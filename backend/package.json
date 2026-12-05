@@ -18,7 +18,9 @@
     "check": "npm run typecheck && npm run lint && npm run test",
     "create-admin": "tsx src/scripts/create-admin.ts",
     "paymongo:webhook": "tsx src/scripts/paymongo-webhook.ts",
-    "livekit:check": "tsx src/scripts/livekit-check.ts"
+    "livekit:check": "tsx src/scripts/livekit-check.ts",
+    "import:v1": "tsx src/scripts/import-v1.ts",
+    "seed:demo": "tsx src/scripts/seed-demo.ts"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { Deps } from '../../deps.js';
 import { duplicateKeyField } from '../../db/errors.js';
 import { badRequest, conflict, notFound } from '../../lib/errors.js';
-import { normalizeName } from '../../lib/text.js';
+import { toSlug } from '../../lib/text.js';
 import { objectIdSchema } from '../../http/validate.js';
 import { Category, type CategoryDoc } from '../../models/category.js';
 import { FeaturedTutor, type FeaturedTutorDoc } from '../../models/featured-tutor.js';
@@ -46,7 +46,6 @@ export interface AdminCategoryView extends CategoryView {
   featuredCount: number;
 }
 
-const toSlug = (name: string) => normalizeName(name).replace(/\s+/g, '-').slice(0, 60) || 'category';
 
 async function categoryViews(categories: CategoryDoc[]): Promise<AdminCategoryView[]> {
   const ids = categories.map((c) => c._id);

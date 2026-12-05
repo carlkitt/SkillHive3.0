@@ -77,6 +77,11 @@ export async function findRosterMatches(input: MatchInput): Promise<{ matches: R
     .limit(200)
     .lean();
 
+  return rankRosterMatches(input, candidates);
+}
+
+/** Scores candidates and keeps the best few (also used by the v1 importer, on a roster held in memory). */
+export function rankRosterMatches(input: MatchInput, candidates: RosterEntry[]): { matches: RosterMatch[]; bestScore: number } {
   const matches = candidates
     .map((c) => scoreRosterMatch(input, c))
     .filter((m) => m.score >= MIN_SCORE_TO_LIST)

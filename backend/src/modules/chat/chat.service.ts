@@ -187,7 +187,7 @@ export async function listMessages(
   return { items: rows.slice(0, query.limit).reverse().map(toMessageView), hasMore: rows.length > query.limit };
 }
 
-function previewOf(m: Pick<MessageDoc, 'kind' | 'body' | 'sessionRequest'>): string {
+export function previewOf(m: Pick<MessageDoc, 'kind' | 'body' | 'sessionRequest'>): string {
   if (m.kind === 'session_request') return `Session request: ${m.sessionRequest?.topic ?? ''}`;
   return m.body.length > 100 ? `${m.body.slice(0, 99)}…` : m.body;
 }

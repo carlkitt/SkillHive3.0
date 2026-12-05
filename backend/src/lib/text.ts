@@ -32,6 +32,11 @@ export function nameTokens(value: string): string[] {
   return [...new Set(normalizeName(value).split(' ').filter((t) => t.length > 1))];
 }
 
+/** A URL-safe slug from a name: "Creative & Design" → "creative-design". */
+export function toSlug(name: string, fallback = 'category'): string {
+  return normalizeName(name).replace(/\s+/g, '-').slice(0, 60) || fallback;
+}
+
 /** Student IDs are stored upper-case without spaces or dashes ("2024-00008" = "202400008"). */
 export function normalizeStudentId(value: string): string {
   return value.toUpperCase().replace(/[\s-]/g, '');
