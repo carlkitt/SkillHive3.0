@@ -135,8 +135,7 @@ class LiveKitRooms implements VideoRooms {
 }
 
 /** Null until LIVEKIT_URL, LIVEKIT_API_KEY and LIVEKIT_API_SECRET are set: online calls are off. */
-export function createVideoService(config: Config): VideoService | null {
-  const { url, apiKey, apiSecret } = config.livekit;
+export function createVideoService({ url, apiKey, apiSecret }: Config['livekit']): VideoService | null {
   if (!url || !apiKey || !apiSecret) return null;
   return new VideoService({ url, apiKey, apiSecret }, new LiveKitRooms(url, apiKey, apiSecret));
 }

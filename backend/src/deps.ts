@@ -29,7 +29,7 @@ export function createDeps(config: Config, logger: Logger, overrides: Partial<De
     storage: new FileStorage(config.uploadsDir),
     realtime: new Realtime(),
     paymongo: config.paymongo.secretKey ? createPaymongoClient(config.paymongo.secretKey) : null,
-    video: createVideoService(config),
+    video: createVideoService(config.livekit),
     ...overrides,
   };
 }

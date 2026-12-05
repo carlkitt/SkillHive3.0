@@ -4,23 +4,27 @@
  *
  *   npm run livekit:check
  *
- * Prints no secrets. A room that can't be created means a wrong URL, key or secret.
+ * Reads only the LIVEKIT_* settings (and VIDEO_CALL_MAX_PEOPLE), so it works before the rest of
+ * .env is filled in. Prints no secrets. A room that can't be created means a wrong URL, key or secret.
  */
 import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { TokenVerifier } from 'livekit-server-sdk';
-import { loadConfig } from '../config/env.js';
 import { createVideoService } from '../modules/live/video.js';
 
 async function main(): Promise<void> {
   if (existsSync('.env')) process.loadEnvFile('.env');
-  const config = loadConfig();
-  const video = createVideoService(config);
+  const setting = (name: string) => process.env[name]?.trim() || undefined;
+  const livekit = { url: setting('LIVEKIT_URL'), apiKey: setting('LIVEKIT_API_KEY'), apiSecret: setting('LIVEKIT_API_SECRET') };
+  const video = createVideoService(livekit);
   if (!video) throw new Error('Set LIVEKIT_URL, LIVEKIT_API_KEY and LIVEKIT_API_SECRET in .env first.');
+  if (!/^wss?:\/\/[^/\s]+/i.test(video.url)) {
+    throw new Error('LIVEKIT_URL must be the wss:// address, e.g. wss://your-project.livekit.cloud');
+  }
 
   const room = {
     name: `skillhive-check-${randomUUID().slice(0, 8)}`,
-    maxParticipants: config.business.videoCallMaxPeople,
+    maxParticipants: Number(setting('VIDEO_CALL_MAX_PEOPLE') ?? 10),
     emptyTimeoutSeconds: 60,
     departureTimeoutSeconds: 60,
   };
@@ -36,7 +40,7 @@ async function main(): Promise<void> {
   console.log(`- created room ${room.name} (at most ${room.maxParticipants} people)`);
   try {
     const token = await video.joinToken({ room, identity: 'skillhive-check', name: 'SkillHive check', role: 'learner', ttlSeconds: 60 });
-    const claims = await new TokenVerifier(config.livekit.apiKey!, config.livekit.apiSecret!).verify(token);
+    const claims = await new TokenVerifier(livekit.apiKey!, livekit.apiSecret!).verify(token);
     console.log(`- signed a join token for ${claims.video?.room ?? '?'}`);
     console.log(`- people in the room: ${(await video.rooms.listParticipants(room.name)).length}`);
   } finally {
