@@ -1,14 +1,11 @@
 import { existsSync } from 'node:fs';
-import { createServer, type Server } from 'node:http';
-import { createApp } from './app.js';
 import { ConfigError, loadConfig } from './config/env.js';
 import { connectDatabase, disconnectDatabase } from './db/connect.js';
 import { initModels } from './db/models.js';
 import { createDeps } from './deps.js';
-import { startJobs } from './jobs/scheduler.js';
 import { createLogger } from './lib/logger.js';
 import { ensureDefaultMissions } from './modules/gamification/missions.service.js';
-import { attachSocketServer } from './realtime/socket.js';
+import { startApi } from './runtime.js';
 
 async function main(): Promise<void> {
   if (existsSync('.env')) process.loadEnvFile('.env');
@@ -21,29 +18,7 @@ async function main(): Promise<void> {
   await initModels();
   await ensureDefaultMissions();
 
-  // Two listeners on localhost: Tailscale Funnel publishes the first, Tailscale Serve
-  // (tailnet-only) the second, so admin routes are unreachable from the internet.
-  const listeners: { name: string; port: number; server: Server }[] = [
-    { name: 'public', port: config.server.port, server: createServer(createApp({ deps, audience: 'app' })) },
-    { name: 'admin', port: config.server.adminPort, server: createServer(createApp({ deps, audience: 'admin' })) },
-  ];
-  deps.realtime.attach(attachSocketServer(listeners[0]!.server, deps, 'app'));
-  deps.realtime.attach(attachSocketServer(listeners[1]!.server, deps, 'admin'));
-
-  await Promise.all(
-    listeners.map(
-      ({ name, port, server }) =>
-        new Promise<void>((resolve, reject) => {
-          server.once('error', reject);
-          server.listen(port, config.server.host, () => {
-            logger.info(`SkillHive ${name} API listening on http://${config.server.host}:${port}`);
-            resolve();
-          });
-        }),
-    ),
-  );
-
-  const stopJobs = startJobs(deps);
+  const api = await startApi(deps);
   if (!deps.paymongo) logger.warn('PAYMONGO_SECRET_KEY is not set: GCash top-ups are off');
 
   let stopping = false;
@@ -53,10 +28,8 @@ async function main(): Promise<void> {
     logger.info({ signal }, 'shutting down');
     // Don't hang forever on open sockets.
     setTimeout(() => process.exit(1), 10_000).unref();
-    stopJobs();
-    deps.realtime
-      .close()
-      .then(() => Promise.all(listeners.map(({ server }) => new Promise((r) => server.close(r)))))
+    api
+      .stop()
       .then(() => disconnectDatabase())
       .catch((err: unknown) => logger.error({ err }, 'error while shutting down'))
       .finally(() => process.exit(0));
