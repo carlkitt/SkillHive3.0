@@ -81,6 +81,12 @@ class HiveSocket {
     if (identical(socket, _socket)) socket.connect();
   }
 
+  /// Sends an event to the server (e.g. `typing` with `{conversationId}`); dropped while offline.
+  void emit(String event, Object? data) {
+    final socket = _socket;
+    if (socket != null && connected.value) socket.emit(event, data);
+  }
+
   void disconnect() {
     _socket?.dispose();
     _socket = null;

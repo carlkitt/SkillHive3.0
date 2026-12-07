@@ -314,6 +314,7 @@ Phases 9 and 10 can overlap once Phase 7's API is stable.
 | 7. Admin API | Done Dec 5, 2026: backend check green (311 tests in 29 files). Exit checks covered: every admin route (60, plus the ID-photo and receipt files) answers 404 on the public listener, with or without a student's token; every private admin-listener route gives 403 to a signed-in non-admin; undoing the last batch deletes its accounts and puts the sign-ups back in the queue, and is refused for an older batch, once an account has been used, or when referral points were already spent; mark-paid stores the GCash reference and receipt, takes the held Honey, and notifies the tutor (a second mark-paid is refused). Also: roster CSV import with dry run and per-line errors, reports as CSV (Excel-safe, formulas neutralised) and PDF, the Sunday summary sent once. Details below. |
 | 8. Data | Done Dec 5, 2026: backend check green (331 tests in 32 files). Exit check covered: the importer runs on the real v1 dump (`backend/.local/skillhivedb-v1.sql`, 12 merge-conflict blocks) with a row per v1 table and no errors: 7 accounts, 13 roster students, 2 sign-ups, 4 categories, 6 sessions, 8 dated slots, 4 featured, 21 shop items, 9 inventory items, 6 chats with 61 messages; 6 bcrypt hashes kept and 3 plain-text passwords hashed; both ledger audits clean afterwards (a test runs it whenever the dump is present). Demo seed: `npm run seed:demo` builds a working hive through the real services, past classes included, ledgers clean (tested). Details below. |
 | 9. Admin app | Done Dec 5, 2026: `flutter analyze` clean in `admin_app` and `skillhive_core`; 4 admin widget tests and 15 core tests pass; backend check still green (331 tests in 32 files). Exit checks: `flutter build windows` succeeds (`admin_app/build/windows/x64/runner/Release/skillhive_admin.exe`); the Sunday walk-through passes end to end on Windows against a real server (`admin_app/integration_test/sunday_walkthrough_test.dart`): Jorge asks for 100 Honey on Saturday → the admin app pops it up and raises a Windows toast → the server clock moves to Sunday 09:00 → the admin marks it paid with a GCash reference → Jorge has a `cashout.paid` notification and his cash-out shows paid with that reference. Widget tests also cover sign-in (wrong password, a student account refused), the red counts, and mark-paid sending the reference and receipt as one multipart form. Details below. |
+| 10. SkillHive app | Code done Dec 7, 2026: `flutter analyze` clean (app, admin app, core); 7 app widget tests, 4 admin and 15 core tests pass; backend check still green (331 tests in 32 files). Exit checks: `flutter build windows` succeeds (`build/windows/x64/runner/Release/skillhive.exe`), and both end-to-end flows pass on Windows against a real server with real LiveKit calls (`integration_test/`). Learner: Ana tops up ₱200 through the test GCash checkout and sees the Honey arrive, finds Liza’s new session by search, books it, messages Liza from My Bookings and gets her reply live, then joins the call when Liza goes live, raises her hand and leaves. Tutor: Jorge goes live from "Your hive" with Miguel booked, ends the session (the booking completes and its Honey becomes cashable) and cashes out all of it to GCash. `flutter build apk --debug` succeeds (`build/app/outputs/flutter-apk/app-debug.apk`), **but the app hasn’t run on Android yet**: the emulator doesn’t start on this PC (see §12). The flows ran against `npm run dev:memory` on this PC; the deployed test API comes in Phase 11. The tests caught four app bugs, now fixed: two bottom bars took the whole phone screen; the top-up screen never saw the Honey arrive (it expected `paid`; the server says `honey_added`); every Honey update rebuilt the pages and re-opened an ended call; and the cash-out amount could be stale right after a call. Details below. |
 
 Phase 1 notes, for later phases:
 
@@ -431,6 +432,55 @@ Phase 9 notes, for later phases:
 - **A throwaway server for app work:** `npm run dev:memory` (`backend/scripts/dev-memory.ts`) starts an in-memory replica set, runs the demo seed and serves both listeners. It never reads `.env`, so it can't touch a real database or real keys. `--saturday`, `--sunday` or `--now <ISO>` shift the server's clock; `--control-port 4199` lets a local test move it (`POST /clock` with `{"advanceMinutes": n}` or `{"now": "..."}`). `backend/src/runtime.ts` (`startApi`) is the start-up that `server.ts` and dev-memory share.
 - **The walk-through test:** `npm run dev:memory -- --saturday --port 4100 --admin-port 4101 --control-port 4199` in `backend`, then `flutter test integration_test -d windows --dart-define=API_URL=http://127.0.0.1:4101` in `admin_app`. Restart the server before running it again: Jorge's Honey is spent and the clock has moved on.
 
+Phase 10 notes, for later phases:
+
+- **Running it:** `flutter run -d windows` in the repository root talks to `http://127.0.0.1:4000`; on Android it talks to `http://10.0.2.2:4000` (this PC as the emulator sees it). Pass `--dart-define=API_URL=<url>` for another server (Phase 11 builds with the Funnel URL). The session is kept in secure storage (key `skillhive_session`), and dark mode is a setting on the device. Debug Android builds allow plain `http://` (`android/app/src/debug/AndroidManifest.xml`); release builds need HTTPS.
+- **The throwaway server for app work:** `npm run dev:memory -- --fake-gcash --livekit`.
+  - `--fake-gcash` adds a test GCash checkout (`backend/scripts/dev-gcash.ts`, on `--gcash-port`, default 4002): a page with Authorize and Fail. It uses no PayMongo account and no money.
+  - `--livekit` makes real video calls through the LiveKit project in `backend/.env`. Only the `LIVEKIT_*` and `VIDEO_CALL_MAX_PEOPLE` lines are read.
+  - `--host-name 10.0.2.2` makes the checkout and return links reachable from the Android emulator.
+- **Layout:**
+  - Phones get a bottom bar: Home, Bookings, HiveChat, Leaderboard, Profile.
+  - Windows 840 px or wider get a side rail with the Honey balance and Top up (with labels from 1200 px), and HiveChat shows the list and the thread side by side.
+  - A tutor's Home is "Your hive": money, the next slot with Go live / End, coming up, and their sessions. A Learn / Your hive switch lets them browse as a learner.
+  - The Windows window can't be made smaller than 400 × 640 (`windows/runner/win32_window.cpp`).
+- **Guests** see Home, search, categories, and session and tutor pages. Anything personal (booking, chat, wallet, the other tabs) asks them to log in.
+- **Live updates:**
+  - One Socket.IO connection while signed in (`lib/app/live_events.dart`) keeps these current: the balance, points, level, the bell and chat badges, and the lists.
+  - Notifications and level-ups also show a snack bar for a few seconds.
+  - Chat threads (typing, Seen, new messages) and the call screen listen to the same stream.
+- **Top-ups:**
+  - The app starts the top-up and opens PayMongo's GCash checkout in the browser or the GCash app.
+  - It then shows "Waiting for GCash". That screen asks `GET /wallet/topups/:ref` every 4 seconds (the server re-checks PayMongo) and also reacts to `topup:updated`.
+  - On Android, the return page's `skillhive://wallet?topup=<ref>` link brings the app back to that screen.
+  - A finished top-up's status is `honey_added`.
+- **Live call:**
+  - Calls use LiveKit behind our own screen.
+  - Everyone joins with the camera off. Learners also join with the microphone off; the tutor's microphone starts on.
+  - Raise hand, the call chat, and the tutor's Unmute / Mute for a learner go over LiveKit data messages (topics `hand`, `chat`, `control`). A control message is obeyed only when it comes from the tutor.
+  - The tutor can share a screen or a window from Windows.
+  - End closes the call for everyone (`slot:ended`) and pays the tutor.
+- **Deviations:**
+  - Material rounded icons are used instead of Lucide. They come with Flutter and match the admin app.
+  - Windows doesn't register the `skillhive://` link, because that needs the installer's registry entries. The waiting screen's re-check covers it until Phase 11's installer adds them.
+  - Screen sharing from Android isn't offered: it needs a foreground service. It's left for later, with iOS (Q8).
+  - The exit check ran against `npm run dev:memory` on this PC, not a deployed test API; that comes in Phase 11. The same tests run there with `--dart-define=API_URL=...`, except the top-up step: on a real server it goes through PayMongo's test checkout by hand.
+- **Builds:**
+  - `flutter build windows` makes `build/windows/x64/runner/Release/skillhive.exe`. The first Windows build after other Flutter commands sometimes fails with "Cannot open source file … cpp_client_wrapper"; running it again works.
+  - `flutter build apk --debug` makes `build/app/outputs/flutter-apk/app-debug.apk`. The first build took about 27 minutes (Gradle and the WebRTC plugin); later ones are much faster. A release APK needs an HTTPS API address, so Phase 11 builds it signed and pointed at the Funnel URL.
+  - **Not run on Android yet.** Both emulators on this PC (Pixel 6, Small Phone) use the Android 37 image with 16 KB pages, and it hangs at start here (WHPX is available). The learner end-to-end test should run unchanged on Android: start the server with `--host-name 10.0.2.2` and pass `-d <device> --dart-define=API_URL=http://10.0.2.2:4100`. The tutor test checks the Windows-only screen-share button.
+- **Things to keep in mind:**
+  - **`Center` inside `bottomNavigationBar`:** give it `heightFactor: 1`. Without it, the bar takes the whole screen and the page body never lays out.
+  - **Riverpod 3 pauses providers that only hidden screens watch.** A screen under the call screen reloads only when it shows again, and until then shows the old data. So money amounts come from the session's wallet, which live events and End keep current; the tutor summary is only the fallback.
+  - **The router refreshes only when the sign-in status or the tutor role changes** (`routerProvider`). A refresh re-runs the redirect and rebuilds the pages; refreshing on every wallet update re-created the open call screen, which then tried to join again.
+- **skillhive_core** gained `HiveApi.put` and `HiveSocket.emit` (for typing).
+- **Tests:**
+  - Seven widget tests run against a fake server (`test/support/fakes.dart`): sign-in, guest browsing, checkout, HiveCart, top-up, chat, and a tutor's cash-out.
+  - The end-to-end tests are `integration_test/learner_flow_test.dart` and `integration_test/tutor_flow_test.dart`. To run them:
+    1. In `backend`, start the server: `npm run dev:memory -- --fake-gcash --livekit --host-name 127.0.0.1 --port 4100 --admin-port 4101`.
+    2. In the root, run `flutter test integration_test/<file> -d windows --dart-define=API_URL=http://127.0.0.1:4100`, one file per run. With two files in one run, the second app sometimes failed to start.
+    3. Restart the server before running them again: the tutors' test slots would overlap.
+
 ---
 
 ## 11. Testing approach
@@ -440,7 +490,7 @@ Phase 9 notes, for later phases:
   (transactions included), one fresh database per test file.
 - **Concurrency:** parallel requests for the last seat, a double webhook, double cash-out, double mission claim.
 - **Security:** route-table auth test, owner-scoping tests per module, no secrets or hashes in any response.
-- **Flutter:** widget tests against a fake server (admin: sign-in, red counts, live pop-ups, mark paid); integration tests on Windows against `npm run dev:memory`; `flutter analyze` clean; manual
+- **Flutter:** widget tests against a fake server (admin: sign-in, red counts, live pop-ups, mark paid; SkillHive app: sign-in, guest, checkout, HiveCart, top-up, chat, cash-out); integration tests on Windows against `npm run dev:memory` (admin: the Sunday walk-through; SkillHive app: the learner and tutor flows with the test GCash checkout and real LiveKit calls); `flutter analyze` clean; manual
   end-to-end checklist in PayMongo test mode before each release.
 
 ---
@@ -455,8 +505,9 @@ Phase 9 notes, for later phases:
 | PayMongo test keys; payout account in the PayMongo dashboard | Phase 3 |
 | **Phase 3 manual check:** put the test secret key in `backend/.env` (`PAYMONGO_SECRET_KEY=sk_test_…`) and set `PUBLIC_BASE_URL` to the Funnel address; start the API; `tailscale funnel 4000`; `npm run paymongo:webhook -- create https://<pc>.<tailnet>.ts.net/webhooks/paymongo` and put the printed `PAYMONGO_WEBHOOK_SECRET` in `.env`; restart; top up ₱20 from a signed-in account, open the checkout URL, press Authorize → the wallet shows 19 Honey within seconds (webhook), and a second try with Fail shows "failed" | Phase 3 |
 | Tailscale on the machine that runs the API, with MagicDNS, HTTPS certificates and Funnel turned on in the tailnet's settings and policy | Phase 3 manual test |
-| LiveKit Cloud project (URL, API key, secret): free account at cloud.livekit.io → create a project → Settings → Keys. Put `LIVEKIT_URL` (the `wss://…livekit.cloud` address), `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` in `backend/.env`, then run `npm run livekit:check` (creates and deletes a test room; prints no secrets). The real call is tried end to end with the app in Phase 10 | Phase 6 (done Dec 5, 2026) |
+| LiveKit Cloud project (URL, API key, secret): free account at cloud.livekit.io → create a project → Settings → Keys. Put `LIVEKIT_URL` (the `wss://…livekit.cloud` address), `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` in `backend/.env`, then run `npm run livekit:check` (creates and deletes a test room; prints no secrets). Phase 10’s end-to-end tests make real calls through it with the app | Phase 6 (done Dec 5, 2026) |
 | Tailscale on every admin PC, signed in to your tailnet | Phase 9 |
+| An Android phone with USB debugging on, or an emulator that starts on this PC, to run the app on Android. The two emulators here use the Android 37 image with 16 KB pages, which hangs at start: in Android Studio’s Device Manager add a phone with a standard x86_64 image (API 35 or 36), which needs `flutter doctor --android-licenses` first | Phase 10 (still open) |
 | Server PC: always on (sleep off), Node 24, MongoDB Community, Tailscale; a second drive or cloud folder for backups | Phase 11 |
 | A new `JWT_ACCESS_SECRET` for the server's `.env` (don't reuse the development one), e.g. `node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"` | Phase 11 |
 | The v1 dump and a SkillHive 1 checkout (for `--assets`) on the server, for the real import with `--reset-passwords` | Phase 11 |

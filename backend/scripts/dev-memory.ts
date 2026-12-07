@@ -9,16 +9,22 @@
  *   npm run dev:memory -- --now 2026-12-06T09:00:00+08:00
  *   npm run dev:memory -- --control-port 4199          lets a local test move the clock:
  *                                                      POST http://127.0.0.1:4199/clock {"advanceMinutes": 1440} or {"now": "..."}
+ *   npm run dev:memory -- --fake-gcash                 top-ups work against a local test checkout (Authorize / Fail)
+ *                                                      on --gcash-port (4002); no PayMongo account is used
+ *   npm run dev:memory -- --livekit                    video calls use the LiveKit project in .env (reads LIVEKIT_* only)
+ *   npm run dev:memory -- --host-name 10.0.2.2         the address the apps reach this PC by (the Android emulator's)
  *
- * It never reads .env (no PayMongo, LiveKit or real database keys), so GCash top-ups and video
- * calls are off. Demo accounts all use the password printed at the end.
+ * It never reads the rest of .env (no PayMongo or real database keys): without --fake-gcash
+ * top-ups are off, and without --livekit video calls are. Demo accounts all use the password
+ * printed at the end.
  */
 import { randomBytes } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { parseArgs } from 'node:util';
+import { parseArgs, parseEnv } from 'node:util';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import { loadConfig } from '../src/config/env.js';
 import { connectDatabase, disconnectDatabase } from '../src/db/connect.js';
@@ -28,6 +34,7 @@ import { createLogger } from '../src/lib/logger.js';
 import { seedDemo } from '../src/modules/demo/seed.js';
 import { localDate, localParts, zonedDateTime } from '../src/modules/wallet/money.js';
 import { startApi } from '../src/runtime.js';
+import { DevGcash, startGcashPages } from './dev-gcash.js';
 
 const TIMEZONE = 'Asia/Manila';
 const DAY = 24 * 60 * 60_000;
@@ -42,6 +49,21 @@ function coming(now: Date, weekday: number, time: string): Date {
     }
   }
   throw new Error('No such day in the next week.');
+}
+
+/** The LiveKit settings from .env and nothing else (no database or PayMongo keys are read). */
+function liveKitSettings(): Record<string, string> {
+  if (!existsSync('.env')) throw new Error('--livekit needs LIVEKIT_URL, LIVEKIT_API_KEY and LIVEKIT_API_SECRET in backend/.env.');
+  const all = parseEnv(readFileSync('.env', 'utf8'));
+  const picked: Record<string, string> = {};
+  for (const name of ['LIVEKIT_URL', 'LIVEKIT_API_KEY', 'LIVEKIT_API_SECRET', 'VIDEO_CALL_MAX_PEOPLE']) {
+    const value = all[name]?.trim();
+    if (value) picked[name] = value;
+  }
+  if (!picked['LIVEKIT_URL'] || !picked['LIVEKIT_API_KEY'] || !picked['LIVEKIT_API_SECRET']) {
+    throw new Error('--livekit needs LIVEKIT_URL, LIVEKIT_API_KEY and LIVEKIT_API_SECRET in backend/.env.');
+  }
+  return picked;
 }
 
 /** A localhost-only endpoint that moves the server's clock, for end-to-end tests. */
@@ -78,8 +100,13 @@ async function main(): Promise<void> {
       'control-port': { type: 'string' },
       port: { type: 'string', default: '4000' },
       'admin-port': { type: 'string', default: '4001' },
+      'fake-gcash': { type: 'boolean', default: false },
+      'gcash-port': { type: 'string', default: '4002' },
+      livekit: { type: 'boolean', default: false },
+      'host-name': { type: 'string', default: 'localhost' },
     },
   });
+  const host = values['host-name'];
   const clock = { offsetMs: 0 };
   if (values.now) {
     const at = new Date(values.now);
@@ -98,21 +125,27 @@ async function main(): Promise<void> {
     LOG_LEVEL: 'warn',
     PORT: values.port,
     ADMIN_PORT: values['admin-port'],
-    PUBLIC_BASE_URL: `http://localhost:${values.port}`,
+    PUBLIC_BASE_URL: `http://${host}:${values.port}`,
     MONGODB_URI: replSet.getUri('skillhive_dev_memory'),
     JWT_ACCESS_SECRET: randomBytes(32).toString('base64url'),
     BCRYPT_ROUNDS: '10',
     RATE_LIMIT_LOGIN_PER_15_MIN: '200',
     UPLOADS_DIR: uploadsDir,
     BUSINESS_TIMEZONE: TIMEZONE,
+    ...(values.livekit ? liveKitSettings() : {}),
   });
-  const deps = createDeps(config, createLogger(config), { now: () => new Date(Date.now() + clock.offsetMs) });
+  const gcash = values['fake-gcash'] ? new DevGcash(`http://${host}:${values['gcash-port']}`) : null;
+  const deps = createDeps(config, createLogger(config), {
+    now: () => new Date(Date.now() + clock.offsetMs),
+    ...(gcash ? { paymongo: gcash } : {}),
+  });
 
   await connectDatabase(config.mongo.uri, deps.logger);
   await initModels();
   const report = await seedDemo(deps);
   const api = await startApi(deps);
   const control = values['control-port'] ? startClockControl(Number(values['control-port']), clock, deps.now) : null;
+  const gcashPages = gcash ? startGcashPages(Number(values['gcash-port']), gcash) : null;
 
   console.log('SkillHive dev server (in-memory database; everything is deleted when it stops)');
   console.log(`  public API  http://127.0.0.1:${config.server.port}/api/v1`);
@@ -121,6 +154,8 @@ async function main(): Promise<void> {
     console.log(`  server clock ${localDate(deps.now(), TIMEZONE)} ${localParts(deps.now(), TIMEZONE).time} Manila (shifted)`);
   }
   if (control) console.log(`  clock control http://127.0.0.1:${values['control-port']}/clock`);
+  console.log(`  GCash top-ups ${gcash ? `test checkout at http://${host}:${values['gcash-port']} (no real money)` : 'off (add --fake-gcash)'}`);
+  console.log(`  video calls   ${deps.video ? `LiveKit at ${deps.video.url}` : 'off (add --livekit)'}`);
   console.log(`  demo password for every account: ${report.password}`);
   for (const a of report.accounts) console.log(`    ${a.username.padEnd(18)} ${a.note}`);
   console.log('Press Ctrl+C to stop.');
@@ -131,6 +166,7 @@ async function main(): Promise<void> {
     stopping = true;
     setTimeout(() => process.exit(1), 10_000).unref();
     control?.close();
+    gcashPages?.close();
     api
       .stop()
       .then(() => disconnectDatabase())

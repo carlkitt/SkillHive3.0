@@ -151,6 +151,8 @@ class HiveApi {
 
   Future<Map<String, dynamic>> patch(String path, {Object? body}) => _send('PATCH', path, data: body ?? const <String, dynamic>{});
 
+  Future<Map<String, dynamic>> put(String path, {Object? body}) => _send('PUT', path, data: body ?? const <String, dynamic>{});
+
   Future<Map<String, dynamic>> delete(String path) => _send('DELETE', path);
 
   /// Multipart: text [fields] plus one optional file in [fileField].
