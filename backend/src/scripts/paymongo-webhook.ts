@@ -4,6 +4,8 @@
  *   npm run paymongo:webhook -- list
  *   npm run paymongo:webhook -- create https://<server>.<tailnet>.ts.net/webhooks/paymongo
  *
+ * If the Funnel serves the API under a path, include it: https://<server>.<tailnet>.ts.net/skill/webhooks/paymongo
+ *
  * Uses PAYMONGO_SECRET_KEY from .env (test or live, whichever it is). `create` prints the webhook's
  * secret once: put it in .env as PAYMONGO_WEBHOOK_SECRET and restart the API.
  */
@@ -35,8 +37,8 @@ async function main(): Promise<void> {
   }
 
   if (command === 'create' && url) {
-    if (!/^https:\/\/[^/]+\/webhooks\/paymongo$/.test(url)) {
-      throw new Error('Give the full HTTPS URL ending in /webhooks/paymongo (your Tailscale Funnel address).');
+    if (!/^https:\/\/[^/\s]+(\/[^/\s]+)*\/webhooks\/paymongo$/.test(url)) {
+      throw new Error('Give the full HTTPS URL ending in /webhooks/paymongo (your Tailscale Funnel address, with its path if it has one).');
     }
     const res = await fetch('https://api.paymongo.com/v1/webhooks', {
       method: 'POST',

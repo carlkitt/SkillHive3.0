@@ -2,6 +2,7 @@ import type { Deps } from '../../deps.js';
 import type { Routes } from '../../http/routes.js';
 import { registerAdminLiveRoutes } from '../live/live.routes.js';
 import { registerAdminCatalogRoutes } from './catalog.routes.js';
+import { registerAdminContentRoutes } from './content.routes.js';
 import { registerAdminInsightRoutes } from './insights.routes.js';
 import { registerAdminMoneyRoutes } from './money.routes.js';
 import { registerAdminRegistrationRoutes } from './registrations.routes.js';
@@ -19,5 +20,6 @@ export function registerAdminRoutes(deps: Deps, routes: Routes): void {
   registerAdminMoneyRoutes(deps, routes);
   registerAdminLiveRoutes(deps, routes);
   registerAdminCatalogRoutes(deps, routes);
+  registerAdminContentRoutes(deps, routes);
   registerAdminSupportRoutes(deps, routes);
 }

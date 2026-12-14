@@ -120,6 +120,8 @@ async function main(): Promise<void> {
 
   const replSet = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger' } });
   const uploadsDir = await mkdtemp(path.join(tmpdir(), 'skillhive-dev-uploads-'));
+  // Published app builds go with the database rather than piling up in backend/releases.
+  const releasesDir = await mkdtemp(path.join(tmpdir(), 'skillhive-dev-releases-'));
   const config = loadConfig({
     NODE_ENV: 'development',
     LOG_LEVEL: 'warn',
@@ -131,6 +133,7 @@ async function main(): Promise<void> {
     BCRYPT_ROUNDS: '10',
     RATE_LIMIT_LOGIN_PER_15_MIN: '200',
     UPLOADS_DIR: uploadsDir,
+    RELEASES_DIR: releasesDir,
     BUSINESS_TIMEZONE: TIMEZONE,
     ...(values.livekit ? liveKitSettings() : {}),
   });
@@ -172,6 +175,7 @@ async function main(): Promise<void> {
       .then(() => disconnectDatabase())
       .then(() => replSet.stop())
       .then(() => rm(uploadsDir, { recursive: true, force: true, maxRetries: 5 }))
+      .then(() => rm(releasesDir, { recursive: true, force: true, maxRetries: 5 }))
       .catch((err: unknown) => console.error(err))
       .finally(() => process.exit(0));
   };

@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../screens/auth/auth_screens.dart';
+import '../screens/auth/login_screen.dart';
 import '../screens/auth/signup_screen.dart';
 import '../screens/booking/booked_screen.dart';
 import '../screens/booking/bookings_screen.dart';
@@ -14,6 +15,7 @@ import '../screens/home/home_screen.dart';
 import '../screens/leaderboard_screen.dart';
 import '../screens/live/call_screen.dart';
 import '../screens/notifications_screen.dart';
+import '../screens/profile/following_screen.dart';
 import '../screens/profile/profile_screen.dart';
 import '../screens/profile/settings_screen.dart';
 import '../screens/profile/shop_screens.dart';
@@ -77,6 +79,7 @@ final routerProvider = Provider<GoRouter>((ref) {
             routes: [
               GoRoute(path: 'new-session', builder: (_, _) => const NewSessionScreen()),
               GoRoute(path: 'session/:id/slots', builder: (_, s) => AddSlotsScreen(sessionId: s.pathParameters['id']!)),
+              GoRoute(path: 'session/:id/pictures', builder: (_, s) => SessionPicturesScreen(sessionId: s.pathParameters['id']!)),
               GoRoute(path: 'slot/:id', builder: (_, s) => SlotBookingsScreen(slotId: s.pathParameters['id']!)),
               GoRoute(path: 'cashout', builder: (_, _) => const CashoutScreen()),
             ],
@@ -103,7 +106,11 @@ final routerProvider = Provider<GoRouter>((ref) {
           ),
           GoRoute(path: '/notifications', builder: (_, _) => const NotificationsScreen()),
           GoRoute(path: '/leaderboard', pageBuilder: (_, s) => _page(s, const LeaderboardScreen())),
-          GoRoute(path: '/profile', pageBuilder: (_, s) => _page(s, const ProfileScreen())),
+          GoRoute(
+            path: '/profile',
+            pageBuilder: (_, s) => _page(s, const ProfileScreen()),
+            routes: [GoRoute(path: 'following', builder: (_, _) => const FollowingScreen())],
+          ),
           GoRoute(path: '/shop', builder: (_, _) => const ShopScreen()),
           GoRoute(path: '/inventory', builder: (_, _) => const InventoryScreen()),
           GoRoute(path: '/settings', builder: (_, _) => const SettingsScreen()),

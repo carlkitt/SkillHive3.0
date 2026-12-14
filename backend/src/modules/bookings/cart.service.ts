@@ -8,6 +8,7 @@ import type { BookingDoc } from '../../models/booking.js';
 import { Cart } from '../../models/cart.js';
 import { InventoryItem } from '../../models/inventory-item.js';
 import { toSlotView, type SlotView } from '../catalog/presenter.js';
+import { topicPrice } from '../tutor/pricing.js';
 import { toPublicUser, type PublicUser } from '../users/presenter.js';
 import { getWallet, notEnoughHoney, type WalletState } from '../wallet/wallet.service.js';
 import { announceBooked, bookInSession, bookingContext, slotProblem, toBookingViews, type BookingView, type Problem } from './bookings.service.js';
@@ -94,11 +95,11 @@ async function buildView(deps: Deps, userId: string, items: CartItem[]): Promise
         voucher = v;
       }
     }
-    const priceHoney = ts?.priceHoney ?? 0;
+    const priceHoney = slot ? topicPrice(slot, ts) : 0;
     const discountHoney = discountFor(priceHoney, voucher?.voucher);
     return {
       id: String(item._id),
-      slot: slot ? toSlotView(slot) : null,
+      slot: slot ? toSlotView(slot, ts?.priceHoney) : null,
       session: ts ? { id: String(ts._id), title: ts.title } : null,
       tutor: tutor ? toPublicUser(tutor) : null,
       voucher: voucher ? { ...toVoucherView(voucher), discountHoney } : null,

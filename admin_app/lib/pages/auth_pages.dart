@@ -133,7 +133,6 @@ class _LoginPageState extends ConsumerState<LoginPage> {
   @override
   Widget build(BuildContext context) {
     final session = ref.watch(sessionProvider);
-    final api = ref.watch(apiProvider);
     final notice = _problem ?? session.notice;
 
     return _AuthCard(
@@ -187,12 +186,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                 onPressed: _busy ? null : _submit,
                 child: _busy ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Text('Sign in'),
               ),
-              const SizedBox(height: 16),
-              Text(
-                'Server: ${api.serverUrl}',
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
+              // The server's address is never shown: it is private (a build setting).
             ],
           ),
         ),

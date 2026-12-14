@@ -8,6 +8,7 @@ import 'live_events.dart';
 import 'platform.dart';
 import 'router.dart';
 import 'settings.dart';
+import 'updates.dart';
 
 class SkillHiveApp extends ConsumerStatefulWidget {
   const SkillHiveApp({super.key});
@@ -27,6 +28,8 @@ class _SkillHiveAppState extends ConsumerState<SkillHiveApp> {
     source.initial().then((uri) {
       if (uri != null) _open(uri);
     });
+    // Starts asking the server for a newer SkillHive: now, and every hour while the app is open.
+    ref.read(updatesProvider);
   }
 
   /// skillhive://wallet?topup=... (from the GCash return page) opens that top-up.

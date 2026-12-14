@@ -16,6 +16,16 @@ class Download {
   final Map<String, String> headers;
 }
 
+/// A file arriving chunk by chunk (an app update is too big to hold in memory).
+class StreamedDownload {
+  const StreamedDownload(this.bytes, this.length);
+
+  final Stream<List<int>> bytes;
+
+  /// Content-Length, or null when the server didn't say.
+  final int? length;
+}
+
 /// The SkillHive API client shared by both apps.
 ///
 /// It signs requests with the 15-minute access token and renews it with the refresh token
@@ -144,7 +154,10 @@ class HiveApi {
   // ------------------------------------------------------------------------------------------
   // Requests
 
-  Future<Map<String, dynamic>> get(String path, {Map<String, Object?>? query}) => _send('GET', path, query: query);
+  /// [auth] false: sent without the session's token, and never renews or ends the session
+  /// (for background checks on public routes, such as app updates).
+  Future<Map<String, dynamic>> get(String path, {Map<String, Object?>? query, bool auth = true}) =>
+      _send('GET', path, query: query, auth: auth);
 
   Future<Map<String, dynamic>> post(String path, {Object? body, Map<String, Object?>? query}) =>
       _send('POST', path, data: body ?? const <String, dynamic>{}, query: query);
@@ -155,7 +168,8 @@ class HiveApi {
 
   Future<Map<String, dynamic>> delete(String path) => _send('DELETE', path);
 
-  /// Multipart: text [fields] plus one optional file in [fileField].
+  /// Multipart: text [fields] plus one optional file in [fileField]. [onProgress] gets the bytes
+  /// sent so far and the total.
   Future<Map<String, dynamic>> upload(
     String path, {
     Map<String, String> fields = const {},
@@ -163,6 +177,7 @@ class HiveApi {
     List<int>? fileBytes,
     String? filename,
     Map<String, Object?>? query,
+    void Function(int sent, int total)? onProgress,
   }) {
     FormData build() => FormData.fromMap({
       ...fields,
@@ -170,7 +185,7 @@ class HiveApi {
         fileField: MultipartFile.fromBytes(fileBytes, filename: filename ?? 'upload', contentType: _mediaType(filename)),
     });
     // A FormData can be sent once; a retry after a token renewal builds it again.
-    return _send('POST', path, data: build(), query: query, rebuild: build);
+    return _send('POST', path, data: build(), query: query, rebuild: build, onSendProgress: onProgress);
   }
 
   /// A file response (CSV, PDF), with its name from Content-Disposition.
@@ -190,15 +205,34 @@ class HiveApi {
   }
 
   /// The bytes behind a file URL the API gave out (`/api/v1/files/...`), e.g. an avatar or receipt.
-  Future<Uint8List> bytes(String url) async {
-    final absolute = url.startsWith('http') ? url : '$serverUrl${url.startsWith('/') ? '' : '/'}$url';
+  /// [auth] false for public files (session pictures): sent without the session's token.
+  Future<Uint8List> bytes(String url, {bool auth = true}) async {
     try {
-      final res = await _dio.get<List<int>>(absolute, options: Options(responseType: ResponseType.bytes));
+      final res = await _dio.get<List<int>>(
+        _absolute(url),
+        options: Options(responseType: ResponseType.bytes, extra: {'auth': auth}),
+      );
       return Uint8List.fromList(res.data ?? const []);
     } on DioException catch (e) {
       throw ApiException.fromDio(e);
     }
   }
+
+  /// Streams a public file URL the API gave out (an app update), without the session's token and
+  /// without holding the file in memory.
+  Future<StreamedDownload> openDownload(String url) async {
+    try {
+      final res = await _dio.get<ResponseBody>(
+        _absolute(url),
+        options: Options(responseType: ResponseType.stream, extra: const {'auth': false}),
+      );
+      return StreamedDownload(res.data!.stream, int.tryParse(res.headers.value(Headers.contentLengthHeader) ?? ''));
+    } on DioException catch (e) {
+      throw ApiException.fromDio(e);
+    }
+  }
+
+  String _absolute(String url) => url.startsWith('http') ? url : '$serverUrl${url.startsWith('/') ? '' : '/'}$url';
 
   Future<Map<String, dynamic>> _send(
     String method,
@@ -207,6 +241,7 @@ class HiveApi {
     Map<String, Object?>? query,
     bool auth = true,
     FormData Function()? rebuild,
+    ProgressCallback? onSendProgress,
   }) async {
     try {
       final res = await _dio.request<Object?>(
@@ -214,6 +249,7 @@ class HiveApi {
         data: data,
         queryParameters: _clean(query),
         options: Options(method: method, extra: {'auth': auth, 'rebuild': ?rebuild}),
+        onSendProgress: onSendProgress,
       );
       final body = res.data;
       if (body is Map) return body.cast<String, dynamic>();

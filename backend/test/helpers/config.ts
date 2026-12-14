@@ -9,6 +9,7 @@ export const baseTestEnv = {
   RATE_LIMIT_LOGIN_PER_15_MIN: '10000',
   RATE_LIMIT_AUTH_PER_15_MIN: '10000',
   RATE_LIMIT_API_PER_MIN: '100000',
+  RATE_LIMIT_SOCIAL_PER_MIN: '100000',
 } as const;
 
 export function testConfig(overrides: Record<string, string> = {}): Config {

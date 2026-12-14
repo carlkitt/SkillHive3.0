@@ -15,7 +15,8 @@ void main() {
     await h.pump(tester);
 
     expect(find.text('Sign in with your admin account.'), findsOneWidget);
-    expect(find.text('Server: http://admin.test:4001'), findsOneWidget);
+    // The server's address is private: it never appears on screen.
+    expect(find.textContaining('admin.test'), findsNothing);
 
     await tester.enterText(find.byKey(const ValueKey('login-username')), 'admin');
     await tester.enterText(find.byKey(const ValueKey('login-password')), 'wrong');

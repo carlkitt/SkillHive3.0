@@ -1,289 +1,249 @@
+import 'dart:async';
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
-import 'package:skillhive_core/skillhive_core.dart';
 
-import '../../app/live_events.dart';
 import '../../app/session.dart';
+import '../../data/feed.dart';
 import '../../data/providers.dart';
-import '../../models/models.dart';
 import '../../widgets/common.dart';
+import '../../widgets/hive_look.dart';
 import '../profile/missions.dart';
+import 'feed.dart';
+import 'home_frame.dart';
+import 'home_sections.dart';
 
-class HomeScreen extends ConsumerWidget {
+class HomeScreen extends ConsumerStatefulWidget {
   const HomeScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final me = ref.watch(meProvider);
-    final categories = ref.watch(categoriesProvider);
-    final featured = ref.watch(featuredTutorsProvider);
-    final missions = me == null ? null : ref.watch(missionsProvider).value;
-
-    return Scaffold(
-      floatingActionButton: me == null ? null : MissionBee(claimable: missions?.claimable ?? 0),
-      body: SafeArea(
-        child: PageBody(
-          maxWidth: 900,
-          onRefresh: () async {
-            ref.invalidate(categoriesProvider);
-            ref.invalidate(featuredTutorsProvider);
-            if (me != null) ref.invalidate(missionsProvider);
-          },
-          children: [
-            if (me?.isTutor == true) const Padding(padding: EdgeInsets.only(top: 8), child: HiveSwitch(hive: false)),
-            HomeHeader(progress: missions?.progress),
-            const SizedBox(height: 16),
-            _SearchBox(onTap: () => context.push('/search')),
-            SectionTitle('Pick a hive', action: 'Search', onAction: () => context.push('/search')),
-            AsyncView(
-              value: categories,
-              onRetry: () => ref.invalidate(categoriesProvider),
-              builder: (list) => list.isEmpty
-                  ? const EmptyView(icon: Icons.hexagon_outlined, title: 'No categories yet')
-                  : Honeycomb(categories: list),
-            ),
-            const SectionTitle('Featured tutors'),
-            AsyncView(
-              value: featured,
-              onRetry: () => ref.invalidate(featuredTutorsProvider),
-              builder: (tutors) => tutors.isEmpty
-                  ? Text('Tutors appear here once they open sessions.', style: Theme.of(context).textTheme.bodyMedium)
-                  : SizedBox(
-                      height: 178,
-                      child: ListView.separated(
-                        scrollDirection: Axis.horizontal,
-                        itemCount: tutors.length,
-                        separatorBuilder: (_, _) => const SizedBox(width: 8),
-                        itemBuilder: (_, i) => TutorTile(tutors[i]),
-                      ),
-                    ),
-            ),
-            const SizedBox(height: 72),
-          ],
-        ),
-      ),
-    );
-  }
+  ConsumerState<HomeScreen> createState() => _HomeScreenState();
 }
 
-/// Learn ↔ Your hive, for tutors (who learn too).
-class HiveSwitch extends StatelessWidget {
-  const HiveSwitch({super.key, required this.hive});
+/// Home, laid out as the Home design: under the honey bar, the welcome card, the streak and
+/// missions, the hives and the Queen bees, then "Fresh from the hive", whose All | Your swarm
+/// switch sticks to the top while the feed scrolls. When the window leaves room, the missions,
+/// the Queen bees and Your swarm move to a column on the right.
+class _HomeScreenState extends ConsumerState<HomeScreen> {
+  final _scroll = ScrollController();
+  final _introKey = GlobalKey();
+  FeedTab _tab = FeedTab.all;
 
-  final bool hive;
+  /// The right-hand column, and the narrowest content area that has one.
+  static const _asideWidth = 320.0;
+  static const _asideGap = 24.0;
+  static const _asideFrom = 960.0;
+
+  /// The feed column is never wider than this.
+  static const _mainMax = 800.0;
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  Future<void> _refresh() async {
+    ref.invalidate(categoriesProvider);
+    ref.invalidate(featuredTutorsProvider);
+    if (ref.read(meProvider) != null) {
+      ref.invalidate(missionsProvider);
+      ref.invalidate(followingProvider);
+      ref.invalidate(conversationsProvider);
+    }
+    await ref.read(feedProvider(_tab).notifier).refresh();
+  }
+
+  /// Where the feed's header starts to stick: everything above it is one box.
+  double? get _feedTop {
+    final box = _introKey.currentContext?.findRenderObject();
+    return box is RenderBox && box.hasSize ? box.size.height : null;
+  }
+
+  /// "Browse sessions": down to the feed.
+  void _browse() {
+    final top = _feedTop;
+    if (top == null || !_scroll.hasClients) return;
+    final to = math.min(top, _scroll.position.maxScrollExtent);
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _scroll.jumpTo(to);
+    } else {
+      unawaited(_scroll.animateTo(to, duration: const Duration(milliseconds: 450), curve: Curves.easeOutCubic));
+    }
+  }
+
+  /// "New posts": back to the start of the feed, then the newest.
+  Future<void> _showNew() async {
+    final top = _feedTop;
+    if (_scroll.hasClients && top != null && _scroll.offset > top) _scroll.jumpTo(top);
+    await ref.read(feedProvider(_tab).notifier).refresh();
+  }
+
+  void _setTab(FeedTab tab) {
+    if (tab == _tab) return;
+    setState(() => _tab = tab);
+    // The switch stays where it is; the other list starts just under it.
+    final top = _feedTop;
+    if (_scroll.hasClients && top != null && _scroll.offset > top) _scroll.jumpTo(top);
+  }
 
   @override
   Widget build(BuildContext context) {
-    return Center(
-      child: SegmentedButton<bool>(
-        showSelectedIcon: false,
-        segments: const [
-          ButtonSegment(value: false, label: Text('Learn'), icon: Icon(Icons.school_rounded)),
-          ButtonSegment(value: true, label: Text('Your hive'), icon: Icon(Icons.hive_rounded)),
-        ],
-        selected: {hive},
-        onSelectionChanged: (s) => context.go(s.first ? '/hive' : '/home'),
+    final phone = !isWide(context);
+    return HomeFrame(
+      body: LayoutBuilder(
+        builder: (context, box) {
+          final width = box.maxWidth;
+          if (phone) return _oneColumn(side: math.max(16.0, (width - 640) / 2), wide: false);
+          if (width < _asideFrom) return _oneColumn(side: math.max(28.0, (width - 720) / 2), wide: true);
+          return _twoColumns(width);
+        },
       ),
     );
   }
-}
 
-/// Greeting, level and XP, the Honey balance, the cart and the bell.
-class HomeHeader extends ConsumerWidget {
-  const HomeHeader({super.key, this.progress});
-
-  final LevelProgress? progress;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final theme = Theme.of(context);
+  /// Phones and narrower windows: one column, the streak, missions and Queen bees in it. On
+  /// phones a tutor gets to Your hive from the welcome card.
+  Widget _oneColumn({required double side, required bool wide}) {
     final me = ref.watch(meProvider);
-    if (me == null) {
-      return Padding(
-        padding: const EdgeInsets.only(top: 12),
-        child: Row(
-          children: [
-            HiveBrand.logoMark(size: 40),
-            const SizedBox(width: 12),
-            Expanded(child: Text('Find a tutor from your school', style: theme.textTheme.titleLarge)),
-            FilledButton(onPressed: () => ref.read(sessionProvider.notifier).showLogin(), child: const Text('Log in')),
-          ],
+    final tutor = me?.isTutor == true;
+    final intro = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SizedBox(height: HomeFrame.topGap(context)),
+        Padding(
+          padding: EdgeInsets.symmetric(horizontal: side),
+          child: Entrance(delay: const Duration(milliseconds: 80), child: WelcomeCard(wide: wide, onBrowse: _browse)),
         ),
-      );
-    }
-    final unread = ref.watch(unreadNotificationsProvider);
-    final p = progress;
-    return Padding(
-      padding: const EdgeInsets.only(top: 12),
-      child: Row(
-        children: [
-          InkWell(onTap: () => context.go('/profile'), customBorder: const CircleBorder(), child: PersonAvatar.of(me.person, size: 48)),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Hi, ${me.person.fullName.split(' ').first}!', style: theme.textTheme.titleLarge, overflow: TextOverflow.ellipsis),
-                const SizedBox(height: 4),
-                Row(
+        if (me != null)
+          Padding(
+            padding: EdgeInsets.fromLTRB(side, 22, side, 0),
+            child: const Entrance(delay: Duration(milliseconds: 160), child: StreakMissionsRow()),
+          ),
+        const SizedBox(height: 22),
+        Entrance(
+          delay: const Duration(milliseconds: 240),
+          child: wide
+              ? Padding(padding: EdgeInsets.symmetric(horizontal: side), child: _hives(tutor: tutor))
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    StatusChip('Level ${p?.level ?? me.person.level}', color: HiveColors.honey),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Tooltip(
-                        message: p?.label ?? '${me.xp} XP',
-                        child: LinearProgressIndicator(
-                          value: p?.fraction ?? 0,
-                          minHeight: 6,
-                          borderRadius: BorderRadius.circular(3),
-                          color: HiveColors.honey,
-                          backgroundColor: HiveColors.honeySoft,
-                          semanticsLabel: 'Level progress: ${p?.label ?? '${me.xp} XP'}',
-                        ),
+                    Padding(
+                      padding: EdgeInsets.symmetric(horizontal: side),
+                      child: SectionHeading(
+                        'Pick a hive',
+                        icon: Icons.hive_outlined,
+                        size: 16,
+                        trailing: HiveLink('See all', onTap: () => showAllHives(context)),
                       ),
                     ),
+                    const SizedBox(height: 10),
+                    HiveTiles(side: side),
                   ],
+                ),
+        ),
+        Entrance(delay: const Duration(milliseconds: 320), child: QueenBeesRow(side: side, top: 22)),
+        const SizedBox(height: 12),
+      ],
+    );
+    // On phones the posts sit a little wider than the headings, as in the design.
+    return _scroller(intro: intro, left: side, right: side, wide: wide, feedInset: wide ? 0 : 4);
+  }
+
+  /// Wide windows: the feed column, with the streak, the missions, Queen bees and Your swarm
+  /// beside it.
+  Widget _twoColumns(double width) {
+    final me = ref.watch(meProvider);
+    final main = math.min(_mainMax, width - 56 - _asideGap - _asideWidth);
+    final side = math.max(28.0, (width - main - _asideGap - _asideWidth) / 2);
+    final gap = HomeFrame.topGap(context);
+    final intro = Padding(
+      padding: EdgeInsets.only(left: side),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(height: gap),
+          Entrance(delay: const Duration(milliseconds: 80), child: WelcomeCard(wide: true, onBrowse: _browse)),
+          const SizedBox(height: 22),
+          Entrance(delay: const Duration(milliseconds: 200), child: _hives(tutor: me?.isTutor == true)),
+          const SizedBox(height: 12),
+        ],
+      ),
+    );
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // The column starts at the left edge, so the wheel scrolls it from the margin too.
+        SizedBox(width: side + main, child: _scroller(intro: intro, left: side, right: 0, wide: true)),
+        const SizedBox(width: _asideGap),
+        SizedBox(
+          width: _asideWidth,
+          child: ListView(
+            key: const ValueKey('home-aside'),
+            primary: false,
+            padding: EdgeInsets.only(top: gap, bottom: 24),
+            children: [
+              if (me != null) ...[
+                const Entrance(delay: Duration(milliseconds: 150), child: StreakAside()),
+                const Entrance(delay: Duration(milliseconds: 200), child: MissionsPanel()),
+                const SizedBox(height: 18),
+              ],
+              const Entrance(delay: Duration(milliseconds: 250), child: QueenBeesAside()),
+              if (me != null) ...[
+                const SizedBox(height: 18),
+                const Entrance(delay: Duration(milliseconds: 350), child: SwarmCard()),
+              ],
+            ],
+          ),
+        ),
+        SizedBox(width: side),
+      ],
+    );
+  }
+
+  /// "Pick a hive" over the hives as hexagons; tutors also get Learn | Your hive on the same line.
+  Widget _hives({required bool tutor}) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SectionHeading('Pick a hive', icon: Icons.hive_outlined, trailing: tutor ? const LearnHiveToggle(hive: false) : null),
+        const SizedBox(height: 12),
+        const HiveGrid(),
+      ],
+    );
+  }
+
+  /// The scrolling column: [intro], then the posts under their sticky header.
+  Widget _scroller({required Widget intro, required double left, required double right, required bool wide, double feedInset = 0}) {
+    final newPosts = ref.watch(feedProvider(_tab).select((s) => s.newPosts));
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: RefreshIndicator(
+            color: HiveLook.propolis,
+            backgroundColor: HiveLook.honey,
+            onRefresh: _refresh,
+            child: CustomScrollView(
+              key: const ValueKey('home-scroll'),
+              controller: _scroll,
+              slivers: [
+                SliverToBoxAdapter(child: KeyedSubtree(key: _introKey, child: intro)),
+                SliverPersistentHeader(
+                  pinned: true,
+                  delegate: FeedHeader(tab: _tab, onChanged: _setTab, left: left, right: right, wide: wide),
+                ),
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(left - feedInset, 8, right - feedInset, 24),
+                  sliver: FeedSliver(key: ValueKey('feed-${_tab.name}'), tab: _tab),
                 ),
               ],
             ),
           ),
-          const SizedBox(width: 8),
-          ActionChip(
-            key: const ValueKey('home-balance'),
-            avatar: const HoneyIcon(),
-            label: Text(HiveFormat.count(me.wallet.balance)),
-            tooltip: 'Honey balance: top up',
-            onPressed: () => context.go('/wallet'),
-          ),
-          IconButton(tooltip: 'HiveCart', onPressed: () => context.push('/cart'), icon: const Icon(Icons.shopping_basket_outlined)),
-          IconButton(
-            tooltip: 'Notifications',
-            onPressed: () => context.push('/notifications'),
-            icon: unread > 0 ? Badge.count(count: unread, child: const Icon(Icons.notifications_outlined)) : const Icon(Icons.notifications_outlined),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _SearchBox extends StatelessWidget {
-  const _SearchBox({required this.onTap});
-
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Material(
-      color: scheme.surfaceContainerHighest.withValues(alpha: 0.6),
-      borderRadius: BorderRadius.circular(HiveTheme.radius),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(HiveTheme.radius),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-          child: Row(
-            children: [
-              Icon(Icons.search_rounded, color: scheme.onSurfaceVariant),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  'Search skills, sessions or tutors',
-                  style: TextStyle(color: scheme.onSurfaceVariant),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-            ],
-          ),
         ),
-      ),
-    );
-  }
-}
-
-/// The "Pick a hive" category picker: hexagons laid out as a honeycomb.
-class Honeycomb extends StatelessWidget {
-  const Honeycomb({super.key, required this.categories});
-
-  final List<Category> categories;
-
-  @override
-  Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final maxW = constraints.maxWidth;
-        final cols = maxW >= 700 ? 5 : (maxW >= 420 ? 4 : 3);
-        // Odd rows sit half a cell to the right, so a row is cols + ½ cells wide; centred.
-        final cell = (maxW / (cols + 0.5)).clamp(0.0, 144.0);
-        final w = cell - 4;
-        final h = w * 1.1;
-        final inset = (maxW - cell * (cols + 0.5)) / 2;
-        final rows = <List<Category>>[];
-        for (var i = 0; i < categories.length; i += cols) {
-          rows.add(categories.sublist(i, (i + cols).clamp(0, categories.length)));
-        }
-        final height = rows.isEmpty ? 0.0 : h + (rows.length - 1) * h * 0.78;
-        return SizedBox(
-          height: height,
-          child: Stack(
-            children: [
-              for (var r = 0; r < rows.length; r++)
-                for (var c = 0; c < rows[r].length; c++)
-                  Positioned(
-                    left: inset + c * cell + (r.isOdd ? cell / 2 : 0),
-                    top: r * h * 0.78,
-                    width: w,
-                    height: h,
-                    child: _HexCell(category: rows[r][c]),
-                  ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-}
-
-class _HexCell extends StatelessWidget {
-  const _HexCell({required this.category});
-
-  final Category category;
-
-  @override
-  Widget build(BuildContext context) {
-    final color = category.color;
-    return Semantics(
-      button: true,
-      label: category.name,
-      child: ClipPath(
-        clipper: const HexagonClipper(cornerRadius: 10),
-        child: Material(
-          color: color.withValues(alpha: 0.16),
-          child: InkWell(
-            onTap: () => context.push('/category/${category.id}'),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 14),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(categoryIcon(category.icon), color: color, size: 30),
-                  const SizedBox(height: 6),
-                  Text(
-                    category.name,
-                    textAlign: TextAlign.center,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w700),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
+        if (newPosts)
+          Positioned(top: 76, left: left, right: right, child: Center(child: NewPostsPill(onTap: _showNew))),
+      ],
     );
   }
 }

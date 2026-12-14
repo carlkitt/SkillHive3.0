@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:skillhive_core/skillhive_core.dart';
 
+import 'feed.dart';
+
 /// The public API's views as typed Dart. Field names follow the server's JSON
 /// (backend/src/modules/*/presenter.ts and the services' `…View` interfaces).
 
@@ -25,6 +27,7 @@ class TutorStats {
     this.ratingAvg,
     this.ratingCount = 0,
     this.sessionsDone = 0,
+    this.followerCount = 0,
     this.gcashNumber,
     this.gcashName,
   });
@@ -35,6 +38,7 @@ class TutorStats {
   final double? ratingAvg;
   final int ratingCount;
   final int sessionsDone;
+  final int followerCount;
 
   /// Only on the tutor's own account (`/me`).
   final String? gcashNumber;
@@ -50,6 +54,7 @@ class TutorStats {
       ratingAvg: j.optNumber('ratingAvg'),
       ratingCount: j.integer('ratingCount'),
       sessionsDone: j.integer('sessionsDone'),
+      followerCount: j.integer('followerCount'),
       gcashNumber: gcash?.optStr('number'),
       gcashName: gcash?.optStr('name'),
     );
@@ -238,6 +243,23 @@ class Category {
   );
 }
 
+/// "4:20 – 5:20 PM" on the Manila clock: AM or PM once when both ends share it, else
+/// "11:30 AM – 12:30 PM".
+String timeRange(DateTime start, DateTime end) {
+  final from = HiveFormat.time(start);
+  final to = HiveFormat.time(end);
+  final half = to.substring(to.length - 2);
+  return from.endsWith(half) ? '${from.substring(0, from.length - 3)} – $to' : '$from – $to';
+}
+
+/// "1 hr", "1 hr 30 min", "45 min".
+String durationLabel(Duration d) {
+  final minutes = d.inMinutes;
+  final h = minutes ~/ 60;
+  final m = minutes % 60;
+  return [if (h > 0) '$h hr', if (m > 0 || h == 0) '$m min'].join(' ');
+}
+
 class Slot {
   const Slot({
     required this.id,
@@ -250,6 +272,8 @@ class Slot {
     required this.full,
     required this.status,
     this.topic,
+    this.description,
+    this.priceHoney,
     this.venue,
     this.liveStartedAt,
   });
@@ -258,7 +282,16 @@ class Slot {
   final String sessionId;
   final DateTime startsAt;
   final DateTime endsAt;
+
+  /// The topic's title. Each open time is one topic of the session.
   final String? topic;
+
+  /// What the topic covers.
+  final String? description;
+
+  /// What this topic costs. Null only from a server that prices whole sessions: use the
+  /// session's price then (see [priceOr]).
+  final int? priceHoney;
   final String mode;
   final String? venue;
   final int capacity;
@@ -270,10 +303,15 @@ class Slot {
   bool get online => mode == 'online';
   bool get live => status == 'live';
 
+  int priceOr(int sessionPrice) => priceHoney ?? sessionPrice;
+
   /// "Sat, Dec 12 · 2:00 PM – 3:00 PM".
   String get when => '${HiveFormat.calendarDay(HiveFormat.manilaYmd(startsAt))} · ${HiveFormat.time(startsAt)} – ${HiveFormat.time(endsAt)}';
 
   String get where => online ? 'Online' : (venue ?? 'Face to face');
+
+  /// "4:20 – 5:20 PM" (see [timeRange]).
+  String get hours => timeRange(startsAt, endsAt);
 
   factory Slot.fromJson(Json j) => Slot(
     id: j.str('id'),
@@ -281,6 +319,8 @@ class Slot {
     startsAt: j.date('startsAt') ?? DateTime.now(),
     endsAt: j.date('endsAt') ?? DateTime.now(),
     topic: j.optStr('topic'),
+    description: j.optStr('description'),
+    priceHoney: j.optInt('priceHoney'),
     mode: j.str('mode', 'online'),
     venue: j.optStr('venue'),
     capacity: j.integer('capacity', 1),
@@ -305,6 +345,7 @@ class TutorCard {
     this.ratingAvg,
     this.ratingCount = 0,
     this.sessionsDone = 0,
+    this.followerCount = 0,
   });
 
   final String id;
@@ -317,6 +358,21 @@ class TutorCard {
   final double? ratingAvg;
   final int ratingCount;
   final int sessionsDone;
+  final int followerCount;
+
+  TutorCard withFollowerCount(int count) => TutorCard(
+    id: id,
+    fullName: fullName,
+    initials: initials,
+    avatarUrl: avatarUrl,
+    beeType: beeType,
+    course: course,
+    yearLevel: yearLevel,
+    ratingAvg: ratingAvg,
+    ratingCount: ratingCount,
+    sessionsDone: sessionsDone,
+    followerCount: count,
+  );
 
   factory TutorCard.fromJson(Json j) => TutorCard(
     id: j.str('id'),
@@ -329,6 +385,7 @@ class TutorCard {
     ratingAvg: j.optNumber('ratingAvg'),
     ratingCount: j.integer('ratingCount'),
     sessionsDone: j.integer('sessionsDone'),
+    followerCount: j.integer('followerCount'),
   );
 }
 
@@ -355,6 +412,7 @@ class SessionCard {
     this.ratingCount = 0,
     this.completedCount = 0,
     this.nextSlot,
+    this.cover,
   });
 
   final String id;
@@ -368,6 +426,23 @@ class SessionCard {
   final TutorCard tutor;
   final Slot? nextSlot;
 
+  /// The first picture's card-sized copy, for lists.
+  final String? cover;
+
+  SessionCard withFollowerCount(int count) => SessionCard(
+    id: id,
+    title: title,
+    priceHoney: priceHoney,
+    skills: skills,
+    category: category,
+    tutor: tutor.withFollowerCount(count),
+    ratingAvg: ratingAvg,
+    ratingCount: ratingCount,
+    completedCount: completedCount,
+    nextSlot: nextSlot,
+    cover: cover,
+  );
+
   factory SessionCard.fromJson(Json j) => SessionCard(
     id: j.str('id'),
     title: j.str('title'),
@@ -379,6 +454,7 @@ class SessionCard {
     completedCount: j.integer('completedCount'),
     tutor: TutorCard.fromJson(j.obj('tutor')),
     nextSlot: Slot.maybe(j.optObj('nextSlot')),
+    cover: j.optStr('cover'),
   );
 }
 
@@ -394,6 +470,9 @@ class SessionDetail {
     this.ratingAvg,
     this.ratingCount = 0,
     this.completedCount = 0,
+    this.images = const [],
+    this.reactions = ReactionSummary.empty,
+    this.following,
   });
 
   final String id;
@@ -406,6 +485,11 @@ class SessionDetail {
   final int ratingCount;
   final int completedCount;
   final Person tutor;
+  final List<SessionPicture> images;
+  final ReactionSummary reactions;
+
+  /// Null for guests and on your own session.
+  final bool? following;
 
   factory SessionDetail.fromJson(Json j) => SessionDetail(
     id: j.str('id'),
@@ -418,6 +502,9 @@ class SessionDetail {
     ratingCount: j.integer('ratingCount'),
     completedCount: j.integer('completedCount'),
     tutor: Person.fromJson(j.obj('tutor')),
+    images: SessionPicture.list(j),
+    reactions: ReactionSummary.fromJson(j.obj('reactions')),
+    following: j['following'] is bool ? j['following'] as bool : null,
   );
 }
 
@@ -494,6 +581,10 @@ class Booking {
     this.escrow = '',
     this.voucher,
     this.slot,
+    this.sessionDescription = '',
+    this.sessionSkills = const [],
+    this.category,
+    this.picture,
     this.tutor,
     this.cancelDeadline,
     this.cancelledBy,
@@ -518,6 +609,13 @@ class Booking {
   final Slot? slot;
   final String sessionId;
   final String sessionTitle;
+  final String sessionDescription;
+  final List<String> sessionSkills;
+
+  /// The session's hive and its first picture: null from a server that doesn't send them yet,
+  /// and [picture] is null for a session without pictures.
+  final CategoryRef? category;
+  final SessionPicture? picture;
   final Person? tutor;
   final bool canCancel;
   final DateTime? cancelDeadline;
@@ -535,6 +633,8 @@ class Booking {
     final cancel = j.obj('cancel');
     final review = j.optObj('review');
     final session = j.obj('session');
+    final category = session.optObj('category');
+    final picture = session.optObj('picture');
     return Booking(
       id: j.str('id'),
       status: j.str('status'),
@@ -548,6 +648,10 @@ class Booking {
       slot: Slot.maybe(j.optObj('slot')),
       sessionId: session.str('id'),
       sessionTitle: session.str('title', 'Session'),
+      sessionDescription: session.str('description'),
+      sessionSkills: session.strs('skills'),
+      category: category == null ? null : CategoryRef.fromJson(category),
+      picture: picture == null ? null : SessionPicture.fromJson(picture),
       tutor: Person.maybe(j.optObj('tutor')),
       canCancel: cancel.flag('allowed'),
       cancelDeadline: cancel.date('deadline'),
@@ -876,6 +980,7 @@ class TutorSummary {
     this.nextPayoutDate,
     this.nextPayoutHoney = 0,
     this.nextPayoutPesos = 0,
+    this.followerCount = 0,
   });
 
   final WalletState wallet;
@@ -887,6 +992,7 @@ class TutorSummary {
   final int pendingHoney;
   final CashoutRules rules;
   final bool canRequest;
+  final int followerCount;
 
   factory TutorSummary.fromJson(Json j) {
     final next = j.optObj('nextPayout');
@@ -902,6 +1008,7 @@ class TutorSummary {
       pendingHoney: pending.integer('honey'),
       rules: CashoutRules.fromJson(cashout),
       canRequest: cashout.flag('canRequest'),
+      followerCount: j.integer('followerCount'),
     );
   }
 }
@@ -1008,11 +1115,19 @@ class Mission {
     required this.rewardXp,
     required this.completed,
     required this.claimed,
+    this.key = '',
+    this.event = '',
     this.resetsAt,
   });
 
   final String id;
   final String title;
+
+  /// "daily-login"; admins name the missions they add.
+  final String key;
+
+  /// What counts toward it: login, booking_made, message_sent... (empty from servers before 2.2).
+  final String event;
 
   /// daily · weekly.
   final String period;
@@ -1029,6 +1144,8 @@ class Mission {
   factory Mission.fromJson(Json j) => Mission(
     id: j.str('id'),
     title: j.str('title'),
+    key: j.str('key'),
+    event: j.str('event'),
     period: j.str('period', 'daily'),
     target: j.integer('target', 1),
     count: j.integer('count'),
@@ -1040,16 +1157,35 @@ class Mission {
   );
 }
 
+/// Days in a row the user opened SkillHive, and which days of this week (Monday first).
+class Streak {
+  const Streak({required this.days, required this.today, required this.week});
+  final int days;
+
+  /// Today counts already.
+  final bool today;
+  final List<bool> week;
+
+  factory Streak.fromJson(Json j) {
+    final week = j['week'] is List ? [for (final d in j['week'] as List) d == true] : const <bool>[];
+    return Streak(days: j.integer('days'), today: j.flag('today'), week: [for (var i = 0; i < 7; i++) i < week.length && week[i]]);
+  }
+}
+
 class MissionsOverview {
-  const MissionsOverview({required this.progress, required this.claimable, required this.missions});
+  const MissionsOverview({required this.progress, required this.claimable, required this.missions, this.streak});
   final LevelProgress progress;
   final int claimable;
   final List<Mission> missions;
+
+  /// Null from servers before 2.2, or while no daily login mission is on.
+  final Streak? streak;
 
   factory MissionsOverview.fromJson(Json j) => MissionsOverview(
     progress: LevelProgress.fromJson(j.obj('progress')),
     claimable: j.integer('claimable'),
     missions: [for (final m in j.objs('missions')) Mission.fromJson(m)],
+    streak: j.optObj('streak') == null ? null : Streak.fromJson(j.obj('streak')),
   );
 }
 
@@ -1161,6 +1297,8 @@ class Leaderboard {
     required this.colleges,
     this.college,
     this.meRank,
+    this.periodFrom,
+    this.periodTo,
   });
 
   final String board;
@@ -1170,12 +1308,21 @@ class Leaderboard {
   final List<LeaderboardEntry> entries;
   final int? meRank;
   final num meValue;
+
+  /// Whether you can be on this board at all (a Student isn't on the Tutors board).
   final bool meInBoard;
   final List<String> colleges;
 
+  /// The month being ranked (the Hive only): the season.
+  final DateTime? periodFrom;
+  final DateTime? periodTo;
+
   factory Leaderboard.fromJson(Json j) {
     final me = j.obj('me');
+    final period = j.optObj('period');
     return Leaderboard(
+      periodFrom: period?.date('from'),
+      periodTo: period?.date('to'),
       board: j.str('board', 'hive'),
       role: j.str('role', 'learner'),
       sort: j.str('sort', 'points'),
@@ -1187,6 +1334,41 @@ class Leaderboard {
       colleges: j.strs('colleges'),
     );
   }
+}
+
+/// A season's champion: points earned (Students) or sessions taught (Tutors) in the month.
+class SeasonChampion {
+  const SeasonChampion({required this.person, required this.value});
+  final Person person;
+  final num value;
+
+  static SeasonChampion? maybe(Json? j) =>
+      j == null ? null : SeasonChampion(person: Person.fromJson(j.obj('user')), value: j['value'] is num ? j['value'] as num : 0);
+}
+
+/// A past month in the Hall of Fame, with its top Student and top Tutor.
+class Season {
+  const Season({required this.month, this.student, this.tutor});
+
+  /// "2026-11".
+  final String month;
+  final SeasonChampion? student;
+  final SeasonChampion? tutor;
+
+  static const monthNames = [
+    'January', 'February', 'March', 'April', 'May', 'June', //
+    'July', 'August', 'September', 'October', 'November', 'December',
+  ];
+
+  /// "November 2026".
+  String get label {
+    final parts = month.split('-');
+    final m = parts.length == 2 ? int.tryParse(parts[1]) : null;
+    return m == null || m < 1 || m > 12 ? month : '${monthNames[m - 1]} ${parts[0]}';
+  }
+
+  factory Season.fromJson(Json j) =>
+      Season(month: j.str('month'), student: SeasonChampion.maybe(j.optObj('student')), tutor: SeasonChampion.maybe(j.optObj('tutor')));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1206,6 +1388,9 @@ class OwnSession {
     this.completedCount = 0,
     this.upcomingSlotCount = 0,
     this.nextSlot,
+    this.images = const [],
+    this.reactions = ReactionSummary.empty,
+    this.postedAt,
   });
 
   final String id;
@@ -1220,6 +1405,11 @@ class OwnSession {
   final int completedCount;
   final int upcomingSlotCount;
   final Slot? nextSlot;
+  final List<SessionPicture> images;
+  final ReactionSummary reactions;
+
+  /// When it was last posted to the feed; null until its first time opens.
+  final DateTime? postedAt;
 
   factory OwnSession.fromJson(Json j) => OwnSession(
     id: j.str('id'),
@@ -1234,6 +1424,9 @@ class OwnSession {
     completedCount: j.integer('completedCount'),
     upcomingSlotCount: j.integer('upcomingSlotCount'),
     nextSlot: Slot.maybe(j.optObj('nextSlot')),
+    images: SessionPicture.list(j),
+    reactions: ReactionSummary.fromJson(j.obj('reactions')),
+    postedAt: j.date('postedAt'),
   );
 }
 
@@ -1243,6 +1436,8 @@ class OwnSlot {
   final int bookedCount;
   final String sessionId;
   final String sessionTitle;
+
+  /// This topic's price.
   final int priceHoney;
 
   String get id => slot.id;
@@ -1254,7 +1449,7 @@ class OwnSlot {
       bookedCount: j.integer('bookedCount'),
       sessionId: session.str('id'),
       sessionTitle: session.str('title'),
-      priceHoney: session.integer('priceHoney'),
+      priceHoney: j.optInt('priceHoney') ?? session.integer('priceHoney'),
     );
   }
 }

@@ -1,6 +1,8 @@
 import type { CategoryDoc } from '../../models/category.js';
+import { REACTION_KINDS, type ReactionKind } from '../../models/reaction.js';
 import type { SlotDoc, SlotMode } from '../../models/slot.js';
 import type { TutoringSessionDoc } from '../../models/tutoring-session.js';
+import type { SessionPictureSize } from '../files/storage.js';
 import { toPublicUser, type PublicUser, type PublicUserSource } from '../users/presenter.js';
 
 /** The user fields the catalog loads for a tutor: public ones only (no wallet, GCash or hash). */
@@ -21,7 +23,59 @@ export const TUTOR_PUBLIC_FIELDS = {
   'tutorProfile.ratingAvg': 1,
   'tutorProfile.ratingCount': 1,
   'tutorProfile.sessionsDone': 1,
+  'tutorProfile.followerCount': 1,
 } as const;
+
+// ---------------------------------------------------------------- pictures and reactions
+
+type SessionImage = TutoringSessionDoc['images'][number];
+
+export interface SessionImageView {
+  id: string;
+  /** For feed cards and lists (at most 1080 px wide). Clients prefix their API host. */
+  cardUrl: string;
+  /** For the full-screen viewer (at most 2048 px). */
+  fullUrl: string;
+  width: number;
+  height: number;
+  /** #rrggbb, painted in the picture's space while it loads. */
+  color: string;
+}
+
+export function sessionImageUrl(name: string, size: SessionPictureSize): string {
+  return `/api/v1/files/sessions/${name}-${size}.webp`;
+}
+
+export function toSessionImageView(image: SessionImage): SessionImageView {
+  return {
+    id: String(image._id),
+    cardUrl: sessionImageUrl(image.name, 'card'),
+    fullUrl: sessionImageUrl(image.name, 'full'),
+    width: image.width,
+    height: image.height,
+    color: image.color,
+  };
+}
+
+export interface ReactionSummary {
+  total: number;
+  counts: Record<ReactionKind, number>;
+  /** The most-used kinds, at most 3, for the little row of faces. */
+  top: ReactionKind[];
+  /** The signed-in user's own reaction; null for guests and for no reaction. */
+  mine: ReactionKind | null;
+}
+
+type ReactionCountsSource = Partial<Record<ReactionKind, number | null>> | null | undefined;
+
+export function toReactionSummary(counts: ReactionCountsSource, mine: ReactionKind | null = null): ReactionSummary {
+  const all = Object.fromEntries(REACTION_KINDS.map((k) => [k, Math.max(0, counts?.[k] ?? 0)])) as Record<ReactionKind, number>;
+  const top = REACTION_KINDS.filter((k) => all[k] > 0)
+    // Stable: equal counts keep the list's order (like first).
+    .sort((a, b) => all[b] - all[a])
+    .slice(0, 3);
+  return { total: REACTION_KINDS.reduce((sum, k) => sum + all[k], 0), counts: all, top, mine };
+}
 
 export type TutorRow = PublicUserSource;
 
@@ -50,7 +104,12 @@ export interface SlotView {
   sessionId: string;
   startsAt: string;
   endsAt: string;
+  /** The topic's title. */
   topic?: string;
+  /** What the topic covers. */
+  description?: string;
+  /** What one seat costs. Absent only on a slot opened before topics had prices, where the caller had no session price to give. */
+  priceHoney?: number;
   mode: SlotMode;
   /** Where a face-to-face class meets; absent for online slots. */
   venue?: string;
@@ -65,9 +124,11 @@ export interface SlotView {
 type SlotRow = Pick<
   SlotDoc,
   '_id' | 'session' | 'startsAt' | 'endsAt' | 'topic' | 'mode' | 'venue' | 'capacity' | 'bookedCount' | 'status' | 'liveStartedAt'
->;
+> &
+  Partial<Pick<SlotDoc, 'description' | 'priceHoney'>>;
 
-export function toSlotView(s: SlotRow): SlotView {
+/** `sessionPrice` prices a slot opened before topics had their own prices. */
+export function toSlotView(s: SlotRow, sessionPrice?: number | null): SlotView {
   const seatsLeft = Math.max(0, s.capacity - s.bookedCount);
   return {
     id: String(s._id),
@@ -75,6 +136,8 @@ export function toSlotView(s: SlotRow): SlotView {
     startsAt: s.startsAt.toISOString(),
     endsAt: s.endsAt.toISOString(),
     topic: s.topic ?? undefined,
+    description: s.description ?? undefined,
+    priceHoney: s.priceHoney ?? sessionPrice ?? undefined,
     mode: s.mode,
     venue: s.mode === 'face_to_face' ? (s.venue ?? undefined) : undefined,
     capacity: s.capacity,
@@ -89,7 +152,17 @@ export function toSlotView(s: SlotRow): SlotView {
 export interface SessionRow
   extends Pick<
     TutoringSessionDoc,
-    '_id' | 'title' | 'description' | 'skills' | 'priceHoney' | 'ratingAvg' | 'ratingCount' | 'completedCount' | 'category'
+    | '_id'
+    | 'title'
+    | 'description'
+    | 'skills'
+    | 'priceHoney'
+    | 'ratingAvg'
+    | 'ratingCount'
+    | 'completedCount'
+    | 'category'
+    | 'images'
+    | 'reactions'
   > {
   tutorDoc: TutorRow;
   categoryDoc: Pick<CategoryDoc, '_id' | 'slug' | 'name' | 'description' | 'icon' | 'color'>;
@@ -107,6 +180,7 @@ export interface TutorCard {
   ratingAvg?: number;
   ratingCount: number;
   sessionsDone: number;
+  followerCount: number;
 }
 
 export function toTutorCard(t: TutorRow): TutorCard {
@@ -122,12 +196,14 @@ export function toTutorCard(t: TutorRow): TutorCard {
     ratingAvg: p.tutor?.ratingAvg,
     ratingCount: p.tutor?.ratingCount ?? 0,
     sessionsDone: p.tutor?.sessionsDone ?? 0,
+    followerCount: p.tutor?.followerCount ?? 0,
   };
 }
 
 export interface SessionCard {
   id: string;
   title: string;
+  /** The lowest price among its open topics ("from"); 0 before its first topic opens. */
   priceHoney: number;
   skills: string[];
   category: Pick<CategoryView, 'id' | 'name' | 'color' | 'icon'>;
@@ -137,29 +213,50 @@ export interface SessionCard {
   tutor: TutorCard;
   /** The soonest slot that still has a seat, or null. */
   nextSlot: SlotView | null;
+  /** The first picture, card size, for a small square in lists; null without pictures. */
+  cover: string | null;
 }
 
 export function toSessionCard(row: SessionRow): SessionCard {
   const category = toCategoryView(row.categoryDoc);
+  const cover = row.images?.[0];
   return {
     id: String(row._id),
     title: row.title,
-    priceHoney: row.priceHoney,
+    priceHoney: row.priceHoney ?? 0,
     skills: row.skills,
     category: { id: category.id, name: category.name, color: category.color, icon: category.icon },
     ratingAvg: row.ratingAvg ?? undefined,
     ratingCount: row.ratingCount,
     completedCount: row.completedCount,
     tutor: toTutorCard(row.tutorDoc),
-    nextSlot: row.nextSlot ? toSlotView(row.nextSlot) : null,
+    nextSlot: row.nextSlot ? toSlotView(row.nextSlot, row.priceHoney) : null,
+    cover: cover ? sessionImageUrl(cover.name, 'card') : null,
   };
 }
 
 export interface SessionDetail extends Omit<SessionCard, 'tutor'> {
   description: string;
   tutor: PublicUser;
+  images: SessionImageView[];
+  reactions: ReactionSummary;
+  /** Whether the signed-in user follows the tutor; null for guests and for the tutor themself. */
+  following: boolean | null;
 }
 
-export function toSessionDetail(row: SessionRow): SessionDetail {
-  return { ...toSessionCard(row), description: row.description ?? '', tutor: toPublicUser(row.tutorDoc) };
+/** What only a signed-in viewer adds to a session or tutor page. */
+export interface ViewerExtras {
+  mine?: ReactionKind | null;
+  following?: boolean | null;
+}
+
+export function toSessionDetail(row: SessionRow, viewer: ViewerExtras = {}): SessionDetail {
+  return {
+    ...toSessionCard(row),
+    description: row.description ?? '',
+    tutor: toPublicUser(row.tutorDoc),
+    images: (row.images ?? []).map(toSessionImageView),
+    reactions: toReactionSummary(row.reactions, viewer.mine ?? null),
+    following: viewer.following ?? null,
+  };
 }

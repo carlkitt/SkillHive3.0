@@ -88,6 +88,21 @@ final liveRoomsProvider = FutureProvider.autoDispose<({List<LiveRoom> rooms, boo
 });
 
 // ---------------------------------------------------------------------------------------------
+// Reviews and pictures (FEED_PLAN F7, F9)
+
+/// [hidden]: 'false' shown only, 'true' hidden only, null all.
+typedef ReviewQuery = ({String? hidden, int page});
+
+final adminReviewsProvider = FutureProvider.autoDispose.family<PageOf<AdminReview>, ReviewQuery>((ref, q) async {
+  final json = await _api(ref).get('/admin/reviews', query: {'hidden': q.hidden, 'page': q.page, 'limit': 30});
+  return PageOf.fromJson(json, AdminReview.fromJson);
+});
+
+final adminPicturesProvider = FutureProvider.autoDispose.family<PageOf<AdminPicture>, int>((ref, page) async {
+  return PageOf.fromJson(await _api(ref).get('/admin/session-images', query: {'page': page, 'limit': 40}), AdminPicture.fromJson);
+});
+
+// ---------------------------------------------------------------------------------------------
 // Money
 
 typedef TopupQuery = ({String? status, String q, String? from, String? to, int page});

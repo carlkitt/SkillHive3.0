@@ -2,14 +2,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:skillhive_core/skillhive_core.dart';
 
-import '../../app/config.dart';
 import '../../app/session.dart';
 import '../../app/settings.dart';
+import '../../app/updates.dart';
 import '../../models/models.dart';
 import '../../widgets/common.dart';
+import '../../widgets/update_card.dart';
 import '../auth/auth_screens.dart';
 
-/// Appearance, profile details, password, log out.
+/// Appearance, profile details, password, log out, and which version this is.
 class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key});
 
@@ -60,8 +61,107 @@ class SettingsScreen extends ConsumerWidget {
             ),
           ),
           const SectionTitle('About'),
-          Text('SkillHive 2.0 · server ${AppConfig.apiUrl}', style: Theme.of(context).textTheme.bodySmall),
+          const _AboutCard(),
         ],
+      ),
+    );
+  }
+}
+
+/// Which version this is, and whether a newer one is waiting (Install, even after "Later" on the
+/// card). The server's address is never shown: it is private.
+class _AboutCard extends ConsumerWidget {
+  const _AboutCard();
+
+  Future<void> _check(BuildContext context, WidgetRef ref) async {
+    final answered = await ref.read(updatesProvider.notifier).check(byHand: true);
+    if (!answered && context.mounted) showMessage(context, "Couldn't check for updates. Check your connection and try again.");
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final u = ref.watch(updatesProvider);
+    final controller = ref.read(updatesProvider.notifier);
+    final update = u.available;
+    final theme = Theme.of(context);
+    final status = !u.supported
+        ? null
+        : u.installing
+        ? ((u.progress ?? 0) < 1 ? 'Downloading the update… ${((u.progress ?? 0) * 100).floor()}%' : 'Starting the installer…')
+        : u.error ??
+              (update != null
+                  ? 'Version ${update.version.labelBeside(u.installed)} is ready to install.'
+                  : u.checking
+                  ? 'Checking for updates…'
+                  : u.checked
+                  ? 'You have the latest version.'
+                  : null);
+
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                HiveBrand.logoMark(size: 40),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        u.installed == null ? 'SkillHive' : 'SkillHive ${u.installed!.label}',
+                        key: const ValueKey('about-version'),
+                        style: theme.textTheme.titleMedium,
+                      ),
+                      if (status != null)
+                        Text(
+                          status,
+                          key: const ValueKey('about-status'),
+                          style: theme.textTheme.bodySmall?.copyWith(color: u.error != null && !u.installing ? theme.colorScheme.error : null),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            if (u.installing) ...[
+              const SizedBox(height: 10),
+              LinearProgressIndicator(value: u.progress),
+            ],
+            if (u.supported) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  if (update != null && update.changes.isNotEmpty)
+                    TextButton(
+                      onPressed: () => showWhatsNew(context, update, installed: u.installed, onInstall: u.installing ? null : controller.install),
+                      child: const Text("What's new"),
+                    ),
+                  if (update != null)
+                    FilledButton(
+                      key: const ValueKey('about-install'),
+                      onPressed: u.installing ? null : controller.install,
+                      child: Text(u.installing ? 'Installing…' : 'Install ${update.version.labelBeside(u.installed)}'),
+                    )
+                  else
+                    OutlinedButton.icon(
+                      key: const ValueKey('about-check'),
+                      onPressed: u.checking ? null : () => _check(context, ref),
+                      icon: const Icon(Icons.refresh_rounded),
+                      label: const Text('Check for updates'),
+                    ),
+                ],
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }

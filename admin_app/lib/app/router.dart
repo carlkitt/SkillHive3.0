@@ -8,7 +8,7 @@ import 'admin_pages.dart';
 import 'session.dart';
 
 /// Routes follow the session: starting → splash, signed out → login, forced password change →
-/// that page, signed in → the shell with the 13 pages.
+/// that page, signed in → the shell with every admin page.
 final routerProvider = Provider<GoRouter>((ref) {
   final session = ValueNotifier<SessionState>(ref.read(sessionProvider));
   ref.listen(sessionProvider, (_, next) => session.value = next);

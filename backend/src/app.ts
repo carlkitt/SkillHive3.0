@@ -23,7 +23,9 @@ import { registerLiveRoutes } from './modules/live/live.routes.js';
 import { registerNotificationRoutes } from './modules/notifications/notifications.routes.js';
 import { registerRegistrationRoutes } from './modules/registrations/registrations.routes.js';
 import { registerReviewRoutes } from './modules/reviews/reviews.routes.js';
+import { registerSocialRoutes } from './modules/social/social.routes.js';
 import { registerTutorRoutes } from './modules/tutor/tutor.routes.js';
+import { registerUpdateRoutes } from './modules/updates/updates.routes.js';
 import { registerUserRoutes } from './modules/users/users.routes.js';
 import { registerPaymentPages } from './modules/wallet/payment-pages.js';
 import { registerWalletRoutes } from './modules/wallet/wallet.routes.js';
@@ -70,6 +72,8 @@ export function createApp({ deps, audience }: AppOptions): express.Express {
   registerFileRoutes(deps, routes, audience);
   // The bell: in both apps (admins get cash-out alerts and the Sunday payout list).
   registerNotificationRoutes(deps, routes);
+  // App updates: offered on the public listener, published on the admin one.
+  registerUpdateRoutes(deps, routes, audience);
   if (audience === 'app') {
     registerRegistrationRoutes(deps, routes, limits);
     registerCatalogRoutes(deps, routes);
@@ -77,6 +81,7 @@ export function createApp({ deps, audience }: AppOptions): express.Express {
     registerWalletRoutes(deps, routes, limits);
     registerBookingRoutes(deps, routes);
     registerReviewRoutes(deps, routes);
+    registerSocialRoutes(deps, routes, limits);
     registerChatRoutes(deps, routes);
     registerGamificationRoutes(deps, routes);
     registerLiveRoutes(deps, routes);

@@ -7,15 +7,18 @@ import '../pages/catalog_page.dart';
 import '../pages/dashboard_page.dart';
 import '../pages/live_sessions_page.dart';
 import '../pages/notifications_page.dart';
+import '../pages/pictures_page.dart';
 import '../pages/registrations_page.dart';
 import '../pages/reports_page.dart';
+import '../pages/reviews_page.dart';
 import '../pages/roster_page.dart';
 import '../pages/support_page.dart';
 import '../pages/topups_page.dart';
 import '../pages/tutor_applications_page.dart';
 import '../pages/users_page.dart';
 
-/// The 13 admin pages (proposal page 21), in sidebar order.
+/// The admin pages, in sidebar order: the 13 of the proposal (page 21), and Reviews and Pictures
+/// for the Home feed (FEED_PLAN F7, F9).
 enum AdminPage {
   dashboard('Dashboard', Icons.space_dashboard_outlined, '/dashboard'),
   registrations('Registrations', Icons.how_to_reg_outlined, '/registrations'),
@@ -23,6 +26,8 @@ enum AdminPage {
   tutorApplications('Tutor applications', Icons.verified_outlined, '/tutor-applications'),
   users('Users', Icons.people_outline, '/users'),
   sessions('Live sessions', Icons.videocam_outlined, '/sessions'),
+  reviews('Reviews', Icons.rate_review_outlined, '/reviews'),
+  pictures('Pictures', Icons.photo_library_outlined, '/pictures'),
   topUps('Top-ups', Icons.account_balance_wallet_outlined, '/topups'),
   cashOuts('Cash-outs', Icons.payments_outlined, '/cashouts'),
   reports('Reports', Icons.description_outlined, '/reports'),
@@ -57,6 +62,8 @@ enum AdminPage {
     AdminPage.tutorApplications => const TutorApplicationsPage(),
     AdminPage.users => const UsersPage(),
     AdminPage.sessions => const LiveSessionsPage(),
+    AdminPage.reviews => const ReviewsPage(),
+    AdminPage.pictures => const PicturesPage(),
     AdminPage.topUps => const TopupsPage(),
     AdminPage.cashOuts => const CashoutsPage(),
     AdminPage.reports => const ReportsPage(),

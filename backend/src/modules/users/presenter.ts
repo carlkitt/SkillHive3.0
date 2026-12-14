@@ -44,6 +44,8 @@ export interface TutorStats {
   ratingAvg?: number;
   ratingCount: number;
   sessionsDone: number;
+  /** People following this tutor (public, like the rating). */
+  followerCount: number;
 }
 
 export interface PublicUser {
@@ -96,6 +98,7 @@ export function toPublicUser(user: PublicUserSource): PublicUser {
           ratingAvg: opt(tp?.ratingAvg),
           ratingCount: tp?.ratingCount ?? 0,
           sessionsDone: tp?.sessionsDone ?? 0,
+          followerCount: tp?.followerCount ?? 0,
         }
       : undefined,
   };

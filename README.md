@@ -57,3 +57,6 @@ flutter test                           # in the root, admin_app/ or packages/ski
 ## Never commit
 
 `.env` files, `backend/uploads/`, and `backend/.local/` (the v1 SQL dump, which holds plaintext passwords).
+
+
+npm run create-admin -- --username <name> --reset

@@ -52,7 +52,10 @@ node_modules/
 backend/dist/
 backend/coverage/
 backend/uploads/
+backend/releases/
 backend/.local/
+# Installers and APKs made by tool/build-installer.ps1
+/dist/
 .env
 .env.*
 !.env.example

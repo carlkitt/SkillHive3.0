@@ -280,6 +280,7 @@ class _UserDetailState extends ConsumerState<UserDetail> {
               Fact('Headline', u.tutorHeadline),
               Fact('Rating', u.tutorRating == null ? 'No reviews yet' : '${u.tutorRating!.toStringAsFixed(1)} from ${u.tutorRatingCount} reviews'),
               Fact('Sessions taught', '${u.sessionsDone}'),
+              Fact('Followers', HiveFormat.count(u.followerCount)),
               Fact('Upcoming classes', '${stats.integer('upcomingSlots')}'),
               Fact('Cash-outs waiting', '${stats.integer('pendingCashouts')}'),
             ],

@@ -11,6 +11,8 @@ import { User } from '../../models/user.js';
 import { formatWhen } from '../bookings/bookings.service.js';
 import { toSlotView, type SlotView } from '../catalog/presenter.js';
 import { notify } from '../notifications/notifications.service.js';
+import { announcePost } from '../social/feed.service.js';
+import { refreshSessionPrice, topicPrice } from './pricing.js';
 import { assertSeatsAllowed, RULES, seatLimitFor, type SeatLimit } from './rules.js';
 
 const MINUTE = 60_000;
@@ -22,12 +24,19 @@ const dateTime = z.iso
   .datetime({ offset: true, message: 'Use a full date and time with a time zone.' })
   .transform((v) => new Date(Math.floor(new Date(v).getTime() / MINUTE) * MINUTE));
 
+const priceField = z.number('Enter the price in Honey.').int('Honey prices are whole numbers.').min(1).max(RULES.maxPriceHoney);
+
 const slotFields = {
   startsAt: dateTime,
   endsAt: dateTime,
   topic: z.string().trim().max(200).optional(),
+  description: z.string().trim().max(500).optional(),
+  /** Each topic's own price. Older apps leave it out and the session's price applies. */
+  priceHoney: priceField.optional(),
   capacity: z.number().int().min(1).max(RULES.slot.maxCapacity),
 };
+
+const PRICE_REQUIRED = 'Set a price for this topic.';
 
 const modeField = z.enum(SLOT_MODES);
 const venueField = z.string().trim().min(2, 'Add where the class meets, e.g. "Room 301, CCS Building".').max(120);
@@ -46,7 +55,14 @@ export const createSlotsSchema = z.object({
 });
 
 export const updateSlotSchema = z
-  .object({ ...slotFields, topic: z.string().trim().max(200).nullable(), mode: modeField, venue: venueField })
+  .object({
+    ...slotFields,
+    topic: z.string().trim().max(200).nullable(),
+    description: z.string().trim().max(500).nullable(),
+    priceHoney: priceField,
+    mode: modeField,
+    venue: venueField,
+  })
   .partial()
   .strict();
 
@@ -153,6 +169,12 @@ export async function createSlots(
     const owned = await TutoringSession.findOne({ _id: sessionId, tutor: tutorId }).session(session).lean();
     if (!owned) throw notFound('Session not found.');
     if (!owned.active) throw conflict('session_inactive', 'Turn this session back on before adding slots.');
+    // Each topic has its own price; one an older app sends without a price costs the session's.
+    const priced = input.slots.map((s, index) => {
+      const priceHoney = s.priceHoney ?? owned.priceHoney ?? undefined;
+      if (!priceHoney) throw badRequest('price_required', PRICE_REQUIRED, { index });
+      return { ...s, priceHoney };
+    });
 
     const { level } = await lockSchedule(tutorId, session);
     const limit = seatLimitAt(deps, level);
@@ -161,11 +183,20 @@ export async function createSlots(
       const other = await findOverlap(tutorId, slot, session);
       if (other) throw overlapError(other, slot.index);
     }
-    return Slot.insertMany(
-      input.slots.map((s) => ({ ...s, session: sessionId, tutor: tutorId, status: 'scheduled', bookedCount: 0 })),
+    const slots = await Slot.insertMany(
+      priced.map((s) => ({ ...s, session: sessionId, tutor: tutorId, status: 'scheduled', bookedCount: 0 })),
       { session },
     );
+    await refreshSessionPrice(sessionId, now, session);
+    // The feed (FEED_PLAN F1): the session's first times post it; later ones move it back to the top.
+    await TutoringSession.updateOne(
+      { _id: sessionId },
+      { $set: { postedAt: now, post: { kind: owned.postedAt ? 'new_times' : 'new_session', newTimes: slots.length } } },
+      { session },
+    );
+    return slots;
   });
+  await announcePost(deps, tutorId, sessionId);
   return created.map((s) => toSlotView(s.toObject())).sort((a, b) => a.startsAt.localeCompare(b.startsAt));
 }
 
@@ -225,6 +256,10 @@ export async function updateSlot(
     const unset: Record<string, 1> = {};
     if (input.topic === null || input.topic === '') unset['topic'] = 1;
     else if (input.topic !== undefined) set['topic'] = input.topic;
+    if (input.description === null || input.description === '') unset['description'] = 1;
+    else if (input.description !== undefined) set['description'] = input.description;
+    // A new price is for seats booked from now on; bookings keep the price they were made at.
+    if (input.priceHoney !== undefined) set['priceHoney'] = input.priceHoney;
     if (venue) set['venue'] = venue;
     else unset['venue'] = 1;
 
@@ -234,6 +269,7 @@ export async function updateSlot(
       { session, returnDocument: 'after' },
     ).lean();
     if (!result) throw conflict('slot_changed', 'Someone just booked this slot. Please check it and try again.');
+    if (input.priceHoney !== undefined) await refreshSessionPrice(slot.session, now, session);
     return { before: slot, after: result };
   });
   await announceVenueChange(deps, updated.before, updated.after);
@@ -264,6 +300,7 @@ export const ownSlotsSchema = pageSchema.extend({ when: z.enum(['upcoming', 'pas
 
 export interface OwnSlotView extends SlotView {
   bookedCount: number;
+  /** `priceHoney` here is this topic's price, as on the slot. */
   session: { id: string; title: string; priceHoney: number };
   cancelledAt?: string;
 }
@@ -291,9 +328,9 @@ export async function listOwnSlots(
   const items = slots.map((s): OwnSlotView => {
     const parent = byId.get(String(s.session));
     return {
-      ...toSlotView(s),
+      ...toSlotView(s, parent?.priceHoney),
       bookedCount: s.bookedCount,
-      session: { id: String(s.session), title: parent?.title ?? '', priceHoney: parent?.priceHoney ?? 0 },
+      session: { id: String(s.session), title: parent?.title ?? '', priceHoney: topicPrice(s, parent) },
       cancelledAt: s.cancelledAt?.toISOString(),
     };
   });

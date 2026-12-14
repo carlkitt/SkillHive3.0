@@ -32,15 +32,16 @@ export function registerCatalogRoutes(deps: Deps, routes: Routes): void {
     res.json(await search(deps, parse(searchSchema, req.query)));
   });
 
-  routes.add({ method: 'get', path: '/sessions/:id', access: 'public' }, async (req, res) => {
-    res.json({ session: await getSession(deps, idParam(req)) });
+  // Optional sign-in: guests see the page; a signed-in user also sees their reaction and follow.
+  routes.add({ method: 'get', path: '/sessions/:id', access: 'optional' }, async (req, res) => {
+    res.json({ session: await getSession(deps, idParam(req), req.auth?.userId ?? null) });
   });
 
   routes.add({ method: 'get', path: '/sessions/:id/slots', access: 'public' }, async (req, res) => {
     res.json({ slots: await listSessionSlots(deps, idParam(req)) });
   });
 
-  routes.add({ method: 'get', path: '/tutors/:id', access: 'public' }, async (req, res) => {
-    res.json(await getTutorProfile(deps, idParam(req)));
+  routes.add({ method: 'get', path: '/tutors/:id', access: 'optional' }, async (req, res) => {
+    res.json(await getTutorProfile(deps, idParam(req), req.auth?.userId ?? null));
   });
 }

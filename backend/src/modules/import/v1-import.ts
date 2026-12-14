@@ -37,6 +37,7 @@ import { Slot } from '../../models/slot.js';
 import { TutoringSession } from '../../models/tutoring-session.js';
 import { User } from '../../models/user.js';
 import { recordAudit } from '../audit/audit.service.js';
+import { backfillPosts } from '../social/feed.service.js';
 import { hashPassword, usernameSchema } from '../auth/passwords.js';
 import { previewOf } from '../chat/chat.service.js';
 import { IMAGE_PRESETS, type ImagePreset } from '../files/storage.js';
@@ -1218,6 +1219,9 @@ export async function applyImport(deps: Deps, plan: ImportPlan): Promise<ImportR
     for (const s of saved) await deps.storage.remove(s);
     throw err;
   }
+
+  // Imported sessions with times go into the feed (FEED_PLAN), as if posted when they were made.
+  await backfillPosts();
 
   await recordAudit({
     action: 'import.v1',

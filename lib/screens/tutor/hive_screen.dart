@@ -7,7 +7,9 @@ import '../../app/session.dart';
 import '../../data/providers.dart';
 import '../../models/models.dart';
 import '../../widgets/common.dart';
-import '../home/home_screen.dart';
+import '../../widgets/hive_look.dart';
+import '../home/home_frame.dart';
+import '../home/home_sections.dart';
 import 'live_actions.dart';
 
 /// "Your hive", the tutor's home: money ready to cash out, Honey on the way, the next Sunday
@@ -34,103 +36,133 @@ class HiveScreen extends ConsumerWidget {
     final slots = ref.watch(ownSlotsProvider('upcoming'));
     final sessions = ref.watch(ownSessionsProvider);
     final theme = Theme.of(context);
+    final phone = !isWide(context);
 
-    return Scaffold(
+    return HomeFrame(
       floatingActionButton: FloatingActionButton.extended(
         key: const ValueKey('hive-new-session'),
+        backgroundColor: HiveLook.honey,
+        foregroundColor: HiveLook.propolis,
         onPressed: () => context.push('/hive/new-session'),
         icon: const Icon(Icons.add_rounded),
-        label: const Text('New session'),
+        label: Text('New session', style: hiveText(14, weight: FontWeight.w700)),
       ),
-      body: SafeArea(
-        child: PageBody(
-          maxWidth: 900,
-          onRefresh: () async {
-            ref.invalidate(tutorSummaryProvider);
-            ref.invalidate(ownSlotsProvider);
-            ref.invalidate(ownSessionsProvider);
-          },
-          children: [
-            const Padding(padding: EdgeInsets.only(top: 8), child: HiveSwitch(hive: true)),
-            const HomeHeader(),
-            const SizedBox(height: 16),
-            AsyncView(
-              value: summary,
-              onRetry: () => ref.invalidate(tutorSummaryProvider),
-              builder: (s) => _MoneyCard(summary: s),
+      body: PageBody(
+        maxWidth: 900,
+        padding: EdgeInsets.fromLTRB(phone ? 16 : 28, HomeFrame.topGap(context), phone ? 16 : 28, 32),
+        onRefresh: () async {
+          ref.invalidate(tutorSummaryProvider);
+          ref.invalidate(ownSlotsProvider);
+          ref.invalidate(ownSessionsProvider);
+        },
+        children: [
+          Align(
+            alignment: Alignment.centerLeft,
+            child: LearnHiveToggle(hive: true, expand: phone, tall: phone),
+          ),
+          const SizedBox(height: 16),
+          AsyncView(
+            value: summary,
+            onRetry: () => ref.invalidate(tutorSummaryProvider),
+            builder: (s) => Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _MoneyCard(summary: s),
+                const SizedBox(height: 10),
+                StatusChip(
+                  '${HiveFormat.count(s.followerCount)} ${s.followerCount == 1 ? 'follower' : 'followers'}',
+                  key: const ValueKey('hive-followers'),
+                  icon: Icons.people_alt_outlined,
+                ),
+              ],
             ),
-            const SectionTitle('Next up'),
-            AsyncView(
-              value: slots,
-              onRetry: () => ref.invalidate(ownSlotsProvider('upcoming')),
-              builder: (p) {
-                if (p.items.isEmpty) {
-                  return const InfoStrip(text: 'No upcoming slots. Open times on one of your sessions so learners can book.', icon: Icons.event_busy_rounded);
-                }
-                final next = p.items.first;
-                final rest = p.items.skip(1).toList();
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _NextSlotCard(slot: next),
-                    if (rest.isNotEmpty) ...[
-                      const SectionTitle('Coming up'),
-                      Card(
-                        margin: EdgeInsets.zero,
-                        child: Column(
-                          children: [
-                            for (final s in rest)
-                              ListTile(
-                                leading: Icon(s.slot.online ? Icons.videocam_outlined : Icons.place_outlined),
-                                title: Text(s.sessionTitle),
-                                subtitle: Text('${s.slot.when} · ${s.slot.where}'),
-                                trailing: Text('${s.bookedCount}/${s.slot.capacity}', style: theme.textTheme.titleSmall),
-                                onTap: () => context.push('/hive/slot/${s.id}'),
-                              ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ],
-                );
-              },
-            ),
-            const SectionTitle('Your sessions'),
-            AsyncView(
-              value: sessions,
-              onRetry: () => ref.invalidate(ownSessionsProvider),
-              builder: (list) => list.isEmpty
-                  ? EmptyView(
-                      icon: Icons.hive_outlined,
-                      title: 'No sessions yet',
-                      body: 'Create your first session, then open times for it.',
-                      action: FilledButton(onPressed: () => context.push('/hive/new-session'), child: const Text('New session')),
-                    )
-                  : Column(
-                      children: [
-                        for (final s in list)
-                          Card(
-                            margin: const EdgeInsets.only(bottom: 8),
-                            child: ListTile(
-                              title: Text(s.title),
-                              subtitle: Text(
-                                [
-                                  HiveFormat.honey(s.priceHoney),
-                                  '${s.upcomingSlotCount} upcoming',
-                                  '${s.completedCount} done',
-                                  if (!s.active) 'hidden',
-                                ].join(' · '),
-                              ),
-                              trailing: TextButton(onPressed: () => context.push('/hive/session/${s.id}/slots'), child: const Text('Add times')),
-                              onTap: () => context.push('/session/${s.id}'),
+          ),
+          const SectionTitle('Next up'),
+          AsyncView(
+            value: slots,
+            onRetry: () => ref.invalidate(ownSlotsProvider('upcoming')),
+            builder: (p) {
+              if (p.items.isEmpty) {
+                return const InfoStrip(text: 'No upcoming slots. Open times on one of your sessions so learners can book.', icon: Icons.event_busy_rounded);
+              }
+              final next = p.items.first;
+              final rest = p.items.skip(1).toList();
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _NextSlotCard(slot: next),
+                  if (rest.isNotEmpty) ...[
+                    const SectionTitle('Coming up'),
+                    Card(
+                      margin: EdgeInsets.zero,
+                      child: Column(
+                        children: [
+                          for (final s in rest)
+                            ListTile(
+                              leading: Icon(s.slot.online ? Icons.videocam_outlined : Icons.place_outlined),
+                              title: Text(s.sessionTitle),
+                              subtitle: Text('${s.slot.when} · ${s.slot.where}'),
+                              trailing: Text('${s.bookedCount}/${s.slot.capacity}', style: theme.textTheme.titleSmall),
+                              onTap: () => context.push('/hive/slot/${s.id}'),
                             ),
-                          ),
-                      ],
+                        ],
+                      ),
                     ),
-            ),
-            const SizedBox(height: 80),
-          ],
-        ),
+                  ],
+                ],
+              );
+            },
+          ),
+          const SectionTitle('Your sessions'),
+          AsyncView(
+            value: sessions,
+            onRetry: () => ref.invalidate(ownSessionsProvider),
+            builder: (list) => list.isEmpty
+                ? EmptyView(
+                    icon: Icons.hive_outlined,
+                    title: 'No sessions yet',
+                    body: 'Create your first session, then open times for it.',
+                    action: FilledButton(onPressed: () => context.push('/hive/new-session'), child: const Text('New session')),
+                  )
+                : Column(
+                    children: [
+                      for (final s in list)
+                        Card(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          child: ListTile(
+                            title: Text(s.title),
+                            subtitle: Text(
+                              [
+                                // The cheapest open topic; nothing until the first topic opens.
+                                if (s.priceHoney > 0) 'from ${HiveFormat.honey(s.priceHoney)}',
+                                '${s.upcomingSlotCount} upcoming',
+                                '${s.completedCount} done',
+                                if (s.reactions.total > 0) '${s.reactions.top.map((k) => k.emoji).join()} ${s.reactions.total}',
+                                if (s.images.isNotEmpty) '${s.images.length} ${s.images.length == 1 ? 'picture' : 'pictures'}',
+                                if (s.postedAt == null && s.active) 'not in the feed until its first time',
+                                if (!s.active) 'hidden',
+                              ].join(' · '),
+                            ),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  key: ValueKey('hive-pictures-${s.id}'),
+                                  tooltip: 'Pictures',
+                                  onPressed: () => context.push('/hive/session/${s.id}/pictures'),
+                                  icon: const Icon(Icons.photo_library_outlined),
+                                ),
+                                TextButton(onPressed: () => context.push('/hive/session/${s.id}/slots'), child: const Text('Add times')),
+                              ],
+                            ),
+                            onTap: () => context.push('/session/${s.id}'),
+                          ),
+                        ),
+                    ],
+                  ),
+          ),
+          const SizedBox(height: 80),
+        ],
       ),
     );
   }

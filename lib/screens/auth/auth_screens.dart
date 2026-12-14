@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 import 'package:skillhive_core/skillhive_core.dart';
 
 import '../../app/session.dart';
@@ -130,106 +129,6 @@ class _PasswordFieldState extends State<PasswordField> {
           onPressed: () => setState(() => _hidden = !_hidden),
         ),
       ),
-    );
-  }
-}
-
-class LoginScreen extends ConsumerStatefulWidget {
-  const LoginScreen({super.key});
-
-  @override
-  ConsumerState<LoginScreen> createState() => _LoginScreenState();
-}
-
-class _LoginScreenState extends ConsumerState<LoginScreen> {
-  final _username = TextEditingController();
-  final _password = TextEditingController();
-  bool _busy = false;
-  String? _error;
-
-  @override
-  void dispose() {
-    _username.dispose();
-    _password.dispose();
-    super.dispose();
-  }
-
-  Future<void> _submit() async {
-    if (_username.text.trim().isEmpty || _password.text.isEmpty) {
-      setState(() => _error = 'Enter your username and password.');
-      return;
-    }
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      await ref.read(sessionProvider.notifier).login(_username.text.trim(), _password.text);
-    } on ApiException catch (e) {
-      if (mounted) setState(() => _error = e.displayMessage);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final session = ref.watch(sessionProvider);
-    final notice = _error ?? session.notice;
-    return AuthFrame(
-      title: 'Welcome to SkillHive',
-      subtitle: 'Learn from fellow students. Teach what you know.',
-      children: [
-        if (notice != null) FormNotice(notice),
-        if (session.canRetry && _error == null)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 16),
-            child: OutlinedButton.icon(
-              onPressed: () => ref.read(sessionProvider.notifier).restore(),
-              icon: const Icon(Icons.refresh_rounded),
-              label: const Text('Try again'),
-            ),
-          ),
-        AutofillGroup(
-          child: Column(
-            children: [
-              TextField(
-                key: const ValueKey('login-username'),
-                controller: _username,
-                autofillHints: const [AutofillHints.username],
-                textInputAction: TextInputAction.next,
-                decoration: const InputDecoration(labelText: 'Username'),
-              ),
-              const SizedBox(height: 12),
-              PasswordField(
-                fieldKey: const ValueKey('login-password'),
-                controller: _password,
-                label: 'Password',
-                textInputAction: TextInputAction.done,
-                onSubmitted: (_) => _submit(),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 20),
-        SizedBox(
-          height: 52,
-          child: FilledButton(
-            key: const ValueKey('login-submit'),
-            onPressed: _busy ? null : _submit,
-            child: _busy ? const SizedBox.square(dimension: 22, child: CircularProgressIndicator(strokeWidth: 2.5)) : const Text('Log in'),
-          ),
-        ),
-        const SizedBox(height: 12),
-        OutlinedButton(onPressed: () => context.push('/signup'), child: const Text('Create an account')),
-        const SizedBox(height: 4),
-        TextButton(
-          key: const ValueKey('login-guest'),
-          onPressed: () => ref.read(sessionProvider.notifier).browseAsGuest(),
-          child: const Text('Look around first'),
-        ),
-        TextButton(onPressed: () => context.push('/signup/status'), child: const Text('Signed up already? Check your sign-up')),
-      ],
     );
   }
 }

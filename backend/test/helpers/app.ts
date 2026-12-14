@@ -40,6 +40,8 @@ export interface TestHarness {
   /** The tailnet-only admin listener's app. */
   adminApp: Express;
   uploadsDir: string;
+  /** Published app builds (RELEASES_DIR). */
+  releasesDir: string;
   close(): Promise<void>;
 }
 
@@ -50,7 +52,8 @@ export async function setupTestApp(
   depsOverrides: Partial<Deps> = {},
 ): Promise<TestHarness> {
   const uploadsDir = await mkdtemp(path.join(tmpdir(), 'skillhive-uploads-'));
-  const config = testConfig({ UPLOADS_DIR: uploadsDir, ...envOverrides });
+  const releasesDir = await mkdtemp(path.join(tmpdir(), 'skillhive-releases-'));
+  const config = testConfig({ UPLOADS_DIR: uploadsDir, RELEASES_DIR: releasesDir, ...envOverrides });
   const clock = new TestClock();
   const deps = createDeps(config, createLogger(config), { now: clock.now, ...depsOverrides });
 
@@ -65,11 +68,13 @@ export async function setupTestApp(
     app: createApp({ deps, audience: 'app' }),
     adminApp: createApp({ deps, audience: 'admin' }),
     uploadsDir,
+    releasesDir,
     async close() {
       await deps.realtime.close();
       await mongoose.connection.dropDatabase();
       await disconnectDatabase();
       await rm(uploadsDir, { recursive: true, force: true, maxRetries: 5 });
+      await rm(releasesDir, { recursive: true, force: true, maxRetries: 5 });
     },
   };
 }

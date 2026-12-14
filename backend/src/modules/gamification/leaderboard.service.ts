@@ -2,12 +2,14 @@ import { Types } from 'mongoose';
 import { z } from 'zod';
 import type { Deps } from '../../deps.js';
 import { badRequest } from '../../lib/errors.js';
+import { escapeRegex } from '../../lib/text.js';
 import { Booking } from '../../models/booking.js';
 import { PointsEntry } from '../../models/points-entry.js';
 import { Slot } from '../../models/slot.js';
 import { User } from '../../models/user.js';
 import { TUTOR_PUBLIC_FIELDS } from '../catalog/presenter.js';
 import { toPublicUser, type PublicUser } from '../users/presenter.js';
+import { localParts } from '../wallet/money.js';
 import { track } from './missions.service.js';
 import { monthRange } from './periods.js';
 
@@ -20,7 +22,8 @@ import { monthRange } from './periods.js';
 export const leaderboardSchema = z.object({
   board: z.enum(['hive', 'hall']).default('hive'),
   role: z.enum(['learner', 'tutor']).default('learner'),
-  college: z.string().trim().toUpperCase().max(20).optional(),
+  // As the colleges list names it (up to 80 characters, like an account's college); any case.
+  college: z.string().trim().min(1).max(80).optional(),
   sort: z.enum(['points', 'sessions', 'rating']).default('points'),
   limit: z.coerce.number().int().min(1).max(100).default(50),
 });
@@ -49,11 +52,11 @@ export interface LeaderboardView {
 type Scores = Map<string, number>;
 
 /** Who can appear: active Students or Tutors, of one college if asked. */
-function candidateFilter(q: LeaderboardQuery) {
+function candidateFilter(q: Pick<LeaderboardQuery, 'role' | 'college'>) {
   return {
     status: 'active' as const,
     ...(q.role === 'tutor' ? { roles: 'tutor' as const } : { roles: { $eq: 'learner' as const, $ne: 'tutor' as const } }),
-    ...(q.college ? { college: q.college } : {}),
+    ...(q.college ? { college: { $regex: `^${escapeRegex(q.college)}$`, $options: 'i' } } : {}),
   };
 }
 
@@ -144,5 +147,94 @@ export async function getLeaderboard(deps: Deps, viewerId: string, q: Leaderboar
     }),
     me: { rank: mine?.rank ?? null, value: mine?.value ?? scored.find((s) => s.id === viewerId)?.value ?? 0, inBoard: candidates.some((c) => String(c._id) === viewerId) },
     colleges,
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Hall of Fame: the champions of past seasons
+
+export const seasonsSchema = z.object({
+  limit: z.coerce.number().int().min(1).max(24).default(12),
+});
+type SeasonsQuery = z.infer<typeof seasonsSchema>;
+
+export interface SeasonChampion {
+  user: PublicUser;
+  /** Points earned (Students) or sessions taught (Tutors) in the month. */
+  value: number;
+}
+
+export interface Season {
+  /** "2026-11": the month on the business clock. */
+  month: string;
+  from: string;
+  to: string;
+  /** The Student who earned the most points in the month. */
+  student: SeasonChampion | null;
+  /** The Tutor who taught the most sessions in the month. */
+  tutor: SeasonChampion | null;
+}
+
+type MonthTotals = { _id: { user: Types.ObjectId; month: string }; total: number }[];
+
+/** Each month's highest total among `allowed`; equal totals go to whoever joined first. */
+function championsByMonth(rows: MonthTotals, allowed: Set<string>): Map<string, { id: string; value: number }> {
+  const best = new Map<string, { id: string; value: number }>();
+  for (const row of rows) {
+    const id = String(row._id.user);
+    if (!allowed.has(id) || row.total <= 0) continue;
+    const current = best.get(row._id.month);
+    if (!current || row.total > current.value || (row.total === current.value && id < current.id)) best.set(row._id.month, { id, value: row.total });
+  }
+  return best;
+}
+
+/**
+ * The Hall of Fame: for each of the last `limit` months before this one, the top Student (points
+ * earned in it) and the top Tutor (sessions taught in it), newest first. Months in which nobody
+ * scored are left out. Only active accounts are crowned, as on the boards.
+ */
+export async function getSeasons(deps: Deps, q: SeasonsQuery): Promise<{ seasons: Season[] }> {
+  const timezone = deps.config.timezone;
+  const months: { month: string; from: Date; to: Date }[] = [];
+  let start = monthRange(deps.now(), timezone).from;
+  for (let i = 0; i < q.limit; i++) {
+    const range = monthRange(new Date(start.getTime() - 86_400_000), timezone);
+    const p = localParts(range.from, timezone);
+    months.push({ month: `${p.year}-${String(p.month).padStart(2, '0')}`, ...range });
+    start = range.from;
+  }
+  const from = months[months.length - 1]!.from;
+  const to = months[0]!.to;
+  const monthOf = (field: string) => ({ $dateToString: { format: '%Y-%m', date: field, timezone } });
+
+  const [students, tutors, points, sessions] = await Promise.all([
+    User.distinct('_id', candidateFilter({ role: 'learner' })),
+    User.distinct('_id', candidateFilter({ role: 'tutor' })),
+    PointsEntry.aggregate<MonthTotals[number]>([
+      { $match: { createdAt: { $gte: from, $lt: to }, delta: { $gt: 0 } } },
+      { $group: { _id: { user: '$user', month: monthOf('$createdAt') }, total: { $sum: '$delta' } } },
+    ]),
+    Slot.aggregate<MonthTotals[number]>([
+      { $match: { status: 'completed', endedAt: { $gte: from, $lt: to } } },
+      { $group: { _id: { user: '$tutor', month: monthOf('$endedAt') }, total: { $sum: 1 } } },
+    ]),
+  ]);
+  const topStudents = championsByMonth(points, new Set(students.map(String)));
+  const topTutors = championsByMonth(sessions, new Set(tutors.map(String)));
+
+  const ids = [...topStudents.values(), ...topTutors.values()].map((c) => new Types.ObjectId(c.id));
+  const users = new Map((await User.find({ _id: { $in: ids } }).select(TUTOR_PUBLIC_FIELDS).lean()).map((u) => [String(u._id), u]));
+  const champion = (c: { id: string; value: number } | undefined): SeasonChampion | null => {
+    const u = c && users.get(c.id);
+    return u ? { user: toPublicUser(u), value: c.value } : null;
+  };
+
+  return {
+    seasons: months.flatMap(({ month, from: start, to: end }) => {
+      const student = champion(topStudents.get(month));
+      const tutor = champion(topTutors.get(month));
+      return student || tutor ? [{ month, from: start.toISOString(), to: end.toISOString(), student, tutor }] : [];
+    }),
   };
 }

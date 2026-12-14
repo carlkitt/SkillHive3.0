@@ -8,11 +8,13 @@ import { MissionProgress } from '../src/models/mission-progress.js';
 import { Notification } from '../src/models/notification.js';
 import { PointsEntry } from '../src/models/points-entry.js';
 import { ShopItem } from '../src/models/shop-item.js';
+import { Slot } from '../src/models/slot.js';
 import { User } from '../src/models/user.js';
 import { levelFor, levelProgress } from '../src/modules/gamification/levels.js';
 import { DEFAULT_MISSIONS, ensureDefaultMissions, track } from '../src/modules/gamification/missions.service.js';
-import { monthRange, periodEnd, periodKey, startOfLocalDay } from '../src/modules/gamification/periods.js';
+import { monthRange, periodEnd, periodKey, shiftDate, startOfLocalDay, weekStartDate } from '../src/modules/gamification/periods.js';
 import { auditPoints, changePoints } from '../src/modules/gamification/points.service.js';
+import { localDate } from '../src/modules/wallet/money.js';
 import { setupTestApp, type TestHarness } from './helpers/app.js';
 import { testConfig } from './helpers/config.js';
 import { bearer, createTestTutor, createTestUser, loginAs, type ErrorBody } from './helpers/factories.js';
@@ -86,6 +88,7 @@ interface MissionsBody {
   progress: { level: number; xp: number; levelXp: number; nextLevelXp: number | null; points: number };
   claimable: number;
   missions: MissionBody[];
+  streak: { days: number; today: boolean; week: boolean[] } | null;
 }
 
 async function missions(who: string) {
@@ -513,10 +516,75 @@ describe('leaderboard', () => {
     expect(top1.me).toMatchObject({ rank: 2, value: 200 });
   });
 
+  it('filters by a college named in full, in any case', async () => {
+    const cba = 'College of Business and Accountancy';
+    await member('kai', { extra: { college: cba } });
+    await givePoints(id['kai']!, 40);
+    const res = await as('kai').get(`/leaderboard?college=${encodeURIComponent(cba.toLowerCase())}`);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const body = res.body as BoardBody;
+    expect(ranking(body)).toEqual([['g.kai', 1, 40]]);
+    expect(body.me).toEqual({ rank: 1, value: 40, inBoard: true });
+    expect(body.colleges).toContain(cba);
+  });
+
   it('checking the board counts toward the daily mission', async () => {
     expect(await mission('ben', 'daily-leaderboard')).toMatchObject({ completed: false });
     await board('ben', 'board=hive');
     expect(await mission('ben', 'daily-leaderboard')).toMatchObject({ completed: true });
+  });
+});
+
+describe('Hall of Fame seasons', () => {
+  interface Champion {
+    user: { username: string };
+    value: number;
+  }
+  interface SeasonsBody {
+    seasons: { month: string; from: string; to: string; student: Champion | null; tutor: Champion | null }[];
+  }
+  const seasons = async (query = '') => {
+    const res = await as('ada').get(`/leaderboard/seasons${query}`);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    return (res.body as SeasonsBody).seasons;
+  };
+  const summary = (list: SeasonsBody['seasons']) =>
+    list.map((s) => [s.month, s.student?.user.username ?? null, s.student?.value ?? null, s.tutor?.user.username ?? null, s.tutor?.value ?? null]);
+
+  it('crowns each past month’s top Student by points and top Tutor by sessions, newest first', async () => {
+    const tz = t.config.timezone;
+    const before = (range: { from: Date }) => monthRange(new Date(range.from.getTime() - 86_400_000), tz);
+    const thisMonth = monthRange(t.clock.now(), tz);
+    const lastMonth = before(thisMonth);
+    const twoAgo = before(lastMonth);
+    const key = (range: { from: Date }) => localDate(range.from, tz).slice(0, 7);
+    const hour = 3_600_000;
+    const slot = (tutor: string, endedAt: Date, status = 'completed') =>
+      Slot.collection.insertOne({ tutor: new Types.ObjectId(id[tutor]), status, endedAt });
+
+    // Last month T1 taught two sessions and T2 one; T2 also taught one the month before.
+    await slot('t1', new Date(lastMonth.from.getTime() + hour));
+    await slot('t1', new Date(lastMonth.to.getTime() - hour));
+    await slot('t2', new Date(lastMonth.from.getTime() + 2 * hour));
+    await slot('t2', new Date(twoAgo.from.getTime() + 2 * hour));
+    // Neither a cancelled session nor this month's counts.
+    await slot('t2', new Date(lastMonth.from.getTime() + 3 * hour), 'cancelled');
+    await slot('t2', new Date(lastMonth.from.getTime() + 4 * hour), 'cancelled');
+    await slot('t2', t.clock.now());
+    // A deactivated account with more points last month isn't crowned: Dee keeps it with 500.
+    const gone = (await User.findOne({ username: 'g.gone' }).lean())!;
+    await PointsEntry.collection.updateMany({ user: gone._id }, { $set: { createdAt: new Date(lastMonth.from.getTime() + hour) } });
+
+    const list = await seasons();
+    expect(summary(list)).toEqual([
+      [key(lastMonth), 'g.dee', 500, 'g.t1', 2],
+      [key(twoAgo), null, null, 'g.t2', 1],
+    ]);
+    expect(list[0]).toMatchObject({ from: lastMonth.from.toISOString(), to: lastMonth.to.toISOString() });
+
+    // limit counts months back, empty ones included.
+    expect(summary(await seasons('?limit=1'))).toEqual([[key(lastMonth), 'g.dee', 500, 'g.t1', 2]]);
+    expect((await as('ada').get('/leaderboard/seasons?limit=0')).status).toBe(400);
   });
 });
 
@@ -566,5 +634,37 @@ describe('a new day', () => {
 
     const sameWeek = periodKey('weekly', now, t.config.timezone) === periodKey('weekly', t.clock.now(), t.config.timezone);
     expect(await mission('kim', 'weekly-book-3')).toMatchObject(sameWeek ? { count: 3, claimed: true } : { count: 0, claimed: false });
+  });
+});
+
+describe('the day streak', () => {
+  it('counts the days in a row with a login, and marks this week’s days', async () => {
+    const tz = t.config.timezone;
+    const today = localDate(t.clock.now(), tz);
+    const login = (await Mission.findOne({ key: 'daily-login' }).lean())!;
+    const loggedIn = (daysAgo: number) =>
+      MissionProgress.create({ user: id['sol'], mission: login._id, periodKey: `D${shiftDate(today, -daysAgo)}`, count: 1 });
+    const weekOf = (daysAgo: number[]) => {
+      const monday = weekStartDate(t.clock.now(), tz);
+      const days = new Set(daysAgo.map((d) => shiftDate(today, -d)));
+      return Array.from({ length: 7 }, (_, i) => days.has(shiftDate(monday, i)));
+    };
+
+    await member('sol'); // signing in counts today
+    expect((await missions('sol')).streak).toEqual({ days: 1, today: true, week: weekOf([0]) });
+
+    await loggedIn(1);
+    await loggedIn(2);
+    await loggedIn(4); // a day missed before this one
+    expect((await missions('sol')).streak).toEqual({ days: 3, today: true, week: weekOf([0, 1, 2, 4]) });
+
+    // Until today counts, the streak runs to yesterday.
+    await MissionProgress.deleteOne({ user: id['sol'], mission: login._id, periodKey: `D${today}` });
+    expect((await missions('sol')).streak).toEqual({ days: 2, today: false, week: weekOf([1, 2, 4]) });
+
+    // Nothing counts the days while the login mission is switched off.
+    await Mission.updateOne({ _id: login._id }, { $set: { active: false } });
+    expect((await missions('sol')).streak).toBeNull();
+    await Mission.updateOne({ _id: login._id }, { $set: { active: true } });
   });
 });

@@ -1,5 +1,6 @@
 import type { Model } from 'mongoose';
 import { Announcement } from '../models/announcement.js';
+import { AppRelease } from '../models/app-release.js';
 import { ApprovalBatch } from '../models/approval-batch.js';
 import { Booking } from '../models/booking.js';
 import { Cart } from '../models/cart.js';
@@ -8,6 +9,7 @@ import { Cashout } from '../models/cashout.js';
 import { Category } from '../models/category.js';
 import { Conversation } from '../models/conversation.js';
 import { FeaturedTutor } from '../models/featured-tutor.js';
+import { Follow } from '../models/follow.js';
 import { HoneyTransaction } from '../models/honey-transaction.js';
 import { InventoryItem } from '../models/inventory-item.js';
 import { Message } from '../models/message.js';
@@ -16,6 +18,7 @@ import { MissionProgress } from '../models/mission-progress.js';
 import { Notification } from '../models/notification.js';
 import { Payment } from '../models/payment.js';
 import { PointsEntry } from '../models/points-entry.js';
+import { Reaction } from '../models/reaction.js';
 import { ReconciliationLog } from '../models/reconciliation-log.js';
 import { RefreshToken } from '../models/refresh-token.js';
 import { Registration } from '../models/registration.js';
@@ -56,6 +59,9 @@ export const allModels: Model<never>[] = [
   PointsEntry,
   Review,
   Announcement,
+  AppRelease,
+  Follow,
+  Reaction,
 ] as unknown as Model<never>[];
 
 /** Creates missing collections and indexes. Safe to run on every start; never drops anything. */

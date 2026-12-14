@@ -32,7 +32,7 @@ describe('route table', () => {
   ] as const) {
     it(`${name} listener: every private route refuses a request without a token`, async () => {
       const routes = routeTable(getApp());
-      const privateRoutes = routes.filter((r) => r.access !== 'public');
+      const privateRoutes = routes.filter((r) => r.access === 'user' || r.access === 'roles');
       expect(privateRoutes.length).toBeGreaterThan(0);
       for (const route of privateRoutes) {
         const res = await send(getApp(), route);
@@ -48,23 +48,51 @@ describe('route table', () => {
         .filter((r) => r.access === 'public')
         .map((r) => `${r.method.toUpperCase()} ${r.fullPath}`)
         .sort();
-    // Auth, plus read-only browsing for guests (catalog). Nothing that changes data apart from auth.
+    // Auth, read-only browsing for guests (catalog), and app updates (an out-of-date app must hear
+    // of a newer one before anyone logs in). Nothing that changes data apart from auth.
     expect(publicRoutes(t.app)).toEqual([
       'GET /api/v1/categories',
       'GET /api/v1/categories/:id/sessions',
       'GET /api/v1/featured-tutors',
+      'GET /api/v1/files/sessions/:name',
       'GET /api/v1/search',
-      'GET /api/v1/sessions/:id',
       'GET /api/v1/sessions/:id/reviews',
       'GET /api/v1/sessions/:id/slots',
-      'GET /api/v1/tutors/:id',
+      'GET /api/v1/updates/:id/file',
+      'GET /api/v1/updates/latest',
       'POST /api/v1/auth/login',
       'POST /api/v1/auth/logout',
       'POST /api/v1/auth/refresh',
       'POST /api/v1/auth/register',
       'POST /api/v1/auth/registration-status',
     ]);
-    expect(publicRoutes(t.adminApp)).toEqual(['POST /api/v1/auth/login', 'POST /api/v1/auth/logout', 'POST /api/v1/auth/refresh']);
+    expect(publicRoutes(t.adminApp)).toEqual([
+      'GET /api/v1/files/sessions/:name',
+      'POST /api/v1/auth/login',
+      'POST /api/v1/auth/logout',
+      'POST /api/v1/auth/refresh',
+    ]);
+  });
+
+  it('pages open to guests that add "yours" when signed in are read-only, and on the public listener only', () => {
+    const optional = (app: Express) =>
+      routeTable(app)
+        .filter((r) => r.access === 'optional')
+        .map((r) => `${r.method.toUpperCase()} ${r.fullPath}`)
+        .sort();
+    expect(optional(t.app)).toEqual(['GET /api/v1/feed', 'GET /api/v1/sessions/:id', 'GET /api/v1/tutors/:id']);
+    expect(optional(t.adminApp)).toEqual([]);
+  });
+
+  it('those pages still refuse a token that does not hold up, rather than treating it as a guest', async () => {
+    for (const route of routeTable(t.app).filter((r) => r.access === 'optional')) {
+      const label = `${route.method.toUpperCase()} ${route.fullPath}`;
+      const res = await send(t.app, route, 'not-a-real-token');
+      expect(res.status, label).toBe(401);
+      expect((res.body as ErrorBody).error.code, label).toBe('unauthorized');
+      const malformed = await request(t.app)[route.method](samplePath(route)).set('Authorization', 'Basic abc');
+      expect(malformed.status, label).toBe(401);
+    }
   });
 
   it('admin-only routes exist only on the admin listener', () => {
@@ -96,7 +124,7 @@ describe('route table', () => {
     const { accessToken } = await loginAs(t.adminApp, 'sec.demoted');
     user.roles = ['learner'];
     await user.save();
-    for (const route of routeTable(t.adminApp).filter((r) => r.access !== 'public')) {
+    for (const route of routeTable(t.adminApp).filter((r) => r.access === 'user' || r.access === 'roles')) {
       const res = await send(t.adminApp, route, accessToken);
       expect(res.status, `${route.method.toUpperCase()} ${route.fullPath}`).toBe(403);
     }

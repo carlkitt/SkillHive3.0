@@ -8,6 +8,7 @@ import 'package:skillhive_core/skillhive_core.dart';
 import '../../app/session.dart';
 import '../../data/providers.dart';
 import '../../widgets/common.dart';
+import '../../widgets/follow_button.dart';
 
 const _sorts = {
   'recommended': 'Recommended',
@@ -205,6 +206,7 @@ class TutorScreen extends ConsumerWidget {
                   _Stat(label: 'Rating', value: stats?.ratingAvg == null ? 'New' : stats!.ratingAvg!.toStringAsFixed(1)),
                   _Stat(label: 'Reviews', value: HiveFormat.count(stats?.ratingCount ?? 0)),
                   _Stat(label: 'Sessions done', value: HiveFormat.count(stats?.sessionsDone ?? 0)),
+                  _Stat(label: 'Followers', value: HiveFormat.count(stats?.followerCount ?? 0)),
                 ],
               ),
               if (stats != null && stats.skills.isNotEmpty) ...[
@@ -213,10 +215,17 @@ class TutorScreen extends ConsumerWidget {
               ],
               if (me?.id != t.id) ...[
                 const SizedBox(height: 16),
-                OutlinedButton.icon(
-                  onPressed: () => _message(context, ref),
-                  icon: const Icon(Icons.chat_bubble_outline_rounded),
-                  label: const Text('Start the Buzz'),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    FollowButton(tutorId: t.id, tutorName: t.fullName, following: p.following),
+                    OutlinedButton.icon(
+                      onPressed: () => _message(context, ref),
+                      icon: const Icon(Icons.chat_bubble_outline_rounded),
+                      label: const Text('Start the Buzz'),
+                    ),
+                  ],
                 ),
               ],
               const SectionTitle('Sessions'),

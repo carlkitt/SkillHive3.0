@@ -7,7 +7,14 @@ import { objectIdSchema } from '../../http/validate.js';
 import { Category } from '../../models/category.js';
 import { TutoringSession, type TutoringSessionDoc } from '../../models/tutoring-session.js';
 import { User } from '../../models/user.js';
-import { toSlotView, type SlotView } from '../catalog/presenter.js';
+import {
+  toReactionSummary,
+  toSessionImageView,
+  toSlotView,
+  type ReactionSummary,
+  type SessionImageView,
+  type SlotView,
+} from '../catalog/presenter.js';
 import { RULES, skillsSchema } from './rules.js';
 
 export const createSessionSchema = z.object({
@@ -15,11 +22,16 @@ export const createSessionSchema = z.object({
   title: z.string().trim().min(5, 'Use at least 5 characters.').max(80),
   description: z.string().trim().min(20, 'Describe the session in at least 20 characters.').max(2000),
   skills: skillsSchema,
+  /**
+   * Older apps price the whole session here. Today each topic (slot) has its own price and the
+   * session's becomes the lowest of them; a topic opened without one costs this.
+   */
   priceHoney: z
     .number('Enter the price in Honey.')
     .int('Honey prices are whole numbers.')
     .min(1)
-    .max(RULES.maxPriceHoney),
+    .max(RULES.maxPriceHoney)
+    .optional(),
 });
 
 export const updateSessionSchema = createSessionSchema.partial().extend({ active: z.boolean().optional() }).strict();
@@ -29,6 +41,7 @@ export interface OwnSessionView {
   title: string;
   description: string;
   skills: string[];
+  /** The lowest price among its open topics; 0 before its first topic opens. */
   priceHoney: number;
   categoryId: string;
   active: boolean;
@@ -38,6 +51,11 @@ export interface OwnSessionView {
   upcomingSlotCount: number;
   nextSlot: SlotView | null;
   createdAt: string;
+  /** In display order; the first is the cover. */
+  images: SessionImageView[];
+  reactions: ReactionSummary;
+  /** When it last showed at the top of the feed; absent until its first times open. */
+  postedAt?: string;
 }
 
 type SessionFields = Pick<
@@ -53,6 +71,9 @@ type SessionFields = Pick<
   | 'ratingCount'
   | 'completedCount'
   | 'createdAt'
+  | 'images'
+  | 'reactions'
+  | 'postedAt'
 >;
 
 /** What search matches against: title, skills, description and the tutor's name, normalised. */
@@ -135,15 +156,18 @@ function toOwnSessionView(s: SessionFields, upcoming: Parameters<typeof toSlotVi
     title: s.title,
     description: s.description ?? '',
     skills: s.skills,
-    priceHoney: s.priceHoney,
+    priceHoney: s.priceHoney ?? 0,
     categoryId: String(s.category),
     active: s.active,
     ratingAvg: s.ratingAvg ?? undefined,
     ratingCount: s.ratingCount,
     completedCount: s.completedCount,
     upcomingSlotCount: upcoming.length,
-    nextSlot: upcoming[0] ? toSlotView(upcoming[0]) : null,
+    nextSlot: upcoming[0] ? toSlotView(upcoming[0], s.priceHoney) : null,
     createdAt: s.createdAt.toISOString(),
+    images: (s.images ?? []).map(toSessionImageView),
+    reactions: toReactionSummary(s.reactions),
+    postedAt: s.postedAt?.toISOString(),
   };
 }
 

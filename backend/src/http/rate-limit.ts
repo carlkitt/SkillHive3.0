@@ -33,6 +33,17 @@ export function createRateLimits(config: Config) {
       keyGenerator: ipKey,
       handler: tooMany('Too many attempts. Please wait a few minutes and try again.'),
     }),
+    /**
+     * Follows and reactions, per signed-in user (it runs after the auth guard), so one account
+     * can't flood tutors with follow notifications or churn the counts.
+     */
+    social: rateLimit({
+      ...common,
+      windowMs: 60 * 1000,
+      limit: config.rateLimits.socialPerMin,
+      keyGenerator: (req) => req.auth?.userId ?? ipKey(req),
+      handler: tooMany('That’s a lot of taps. Please wait a minute and try again.'),
+    }),
     /** Login, per client IP and username, so one attacker can't lock out everyone. */
     login: rateLimit({
       ...common,

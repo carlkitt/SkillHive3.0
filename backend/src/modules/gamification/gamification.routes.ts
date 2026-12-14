@@ -1,7 +1,7 @@
 import type { Deps } from '../../deps.js';
 import type { Routes } from '../../http/routes.js';
 import { authOf, idParam, pageSchema, parse } from '../../http/validate.js';
-import { getLeaderboard, leaderboardSchema } from './leaderboard.service.js';
+import { getLeaderboard, getSeasons, leaderboardSchema, seasonsSchema } from './leaderboard.service.js';
 import { claimMission, listMissions } from './missions.service.js';
 import { listPointsHistory } from './points.service.js';
 import { buySchema, buyShopItem, equipItem, listInventory, listShop, unequipItem, unequipSchema } from './shop.service.js';
@@ -44,5 +44,10 @@ export function registerGamificationRoutes(deps: Deps, routes: Routes): void {
 
   routes.add({ method: 'get', path: '/leaderboard', access: 'user' }, async (req, res) => {
     res.json(await getLeaderboard(deps, authOf(req).userId, parse(leaderboardSchema, req.query)));
+  });
+
+  // The Hall of Fame: each past month's top Student and top Tutor.
+  routes.add({ method: 'get', path: '/leaderboard/seasons', access: 'user' }, async (req, res) => {
+    res.json(await getSeasons(deps, parse(seasonsSchema, req.query)));
   });
 }

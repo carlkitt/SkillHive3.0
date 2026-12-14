@@ -68,7 +68,7 @@ Bold = decided by you (Dec 4, 2026). The rest are defaults that get built unless
 | MongoDB | MongoDB Community 8 as a Windows service, as a **single-node replica set** (`replSetName: rs0`; transactions need it), bound to `127.0.0.1`, auth on. Never reachable from the network. |
 | API | Node 24 as a Windows service (NSSM, auto-start on boot) with two local listeners: public `127.0.0.1:4000`, admin `127.0.0.1:4001`. |
 | Public access | **Tailscale Funnel** on 443 → `127.0.0.1:4000`. Gives `https://<pc-name>.<tailnet>.ts.net` with a valid certificate, so students' phones need no Tailscale and PayMongo can reach the webhook. Socket.IO runs over the same URL. |
-| Admin access | **Tailscale Serve** (tailnet-only) on 8443 → `127.0.0.1:4001`. Admin routes and admin sockets exist only on this listener, so the admin API can't be reached from the internet at all. |
+| Admin access | **Tailscale Serve** (tailnet-only) → the admin listener (`127.0.0.1:4001`; on the server PC, port 4011 on both sides, since its 8443 is a public Funnel). Admin routes and admin sockets exist only on this listener, so the admin API can't be reached from the internet at all. |
 | Uploads | A folder on the server's disk (e.g. `D:\SkillHive\uploads`), set in `.env`; images resized on upload. |
 | Video | LiveKit Cloud (media doesn't pass through your PC or Funnel). |
 | Backups | Nightly `mongodump` + copy of the uploads folder to a second drive or cloud folder (Task Scheduler), 14 days kept. |
@@ -110,7 +110,7 @@ and API client and can't drift apart; `docker-compose.yml` is replaced by `backe
 the server is your PC (§3).
 
 Request flow: SkillHive app → `https://<pc-name>.<tailnet>.ts.net/api/v1` (Funnel) with a 15-min access token →
-role check → zod validation → service → Mongoose. Admin app → the tailnet-only listener on port 8443, which
+role check → zod validation → service → Mongoose. Admin app → the tailnet-only listener (Tailscale Serve on port 4011), which
 serves `/api/v1/auth/*` and `/api/v1/admin/*`. Only the API talks to MongoDB, PayMongo and LiveKit's server
 API, and only the API holds keys.
 
@@ -221,7 +221,7 @@ document would have made every top-up in the system conflict with every other.
 | cash-outs | `GET/PUT /cashouts/account` (PUT needs the password) · `POST /cashouts` · `GET /cashouts` |
 | chat | `GET /conversations` · `POST /conversations` (direct or support) · `GET/POST /conversations/:id/messages` · `POST /conversations/:id/read` · `POST /messages/:id/session-request` (accept/decline) |
 | notifications | `GET /notifications` · `POST /notifications/:id/read` · `POST /notifications/read-all` |
-| gamification | `GET /missions` (today's and this week's, with level progress and points) · `POST /missions/:id/claim` · `GET /points/history` · `GET /shop` · `POST /shop/:id/buy` · `GET /inventory` · `POST /inventory/:id/equip` · `POST /inventory/unequip` · `GET /leaderboard?board=hive\|hall&role=learner\|tutor&college=&sort=points\|sessions\|rating` |
+| gamification | `GET /missions` (today's and this week's, with level progress, points and the day streak) · `POST /missions/:id/claim` · `GET /points/history` · `GET /shop` · `POST /shop/:id/buy` · `GET /inventory` · `POST /inventory/:id/equip` · `POST /inventory/unequip` · `GET /leaderboard?board=hive\|hall&role=learner\|tutor&college=&sort=points\|sessions\|rating` |
 | live | `POST /slots/:id/live/start` (tutor; from 15 min before the start; returns the tutor's call token for online slots) · `POST /slots/:id/live/token` (tutor, or learner with a confirmed booking, only while live, online slots only) · `POST /slots/:id/live/end` (tutor; completes and pays) |
 | files | `GET /files/avatars/:name` and `/files/shop/:name` (signed-in users, both listeners) · `GET /files/ids/:name` and `/files/receipts/:name` (admin listener only) · `GET /cashouts/:id/receipt` (the tutor's own receipt) |
 | admin (tailnet-only listener; 60 routes, built in Phase 7) | `GET /admin/dashboard` · `GET /admin/analytics?from&to` · `GET /admin/reports/:kind?format=csv\|pdf&from&to` (summary, topups, cashouts, bookings, honey-ledger, users) · `GET /admin/audit-logs` |
@@ -315,6 +315,8 @@ Phases 9 and 10 can overlap once Phase 7's API is stable.
 | 8. Data | Done Dec 5, 2026: backend check green (331 tests in 32 files). Exit check covered: the importer runs on the real v1 dump (`backend/.local/skillhivedb-v1.sql`, 12 merge-conflict blocks) with a row per v1 table and no errors: 7 accounts, 13 roster students, 2 sign-ups, 4 categories, 6 sessions, 8 dated slots, 4 featured, 21 shop items, 9 inventory items, 6 chats with 61 messages; 6 bcrypt hashes kept and 3 plain-text passwords hashed; both ledger audits clean afterwards (a test runs it whenever the dump is present). Demo seed: `npm run seed:demo` builds a working hive through the real services, past classes included, ledgers clean (tested). Details below. |
 | 9. Admin app | Done Dec 5, 2026: `flutter analyze` clean in `admin_app` and `skillhive_core`; 4 admin widget tests and 15 core tests pass; backend check still green (331 tests in 32 files). Exit checks: `flutter build windows` succeeds (`admin_app/build/windows/x64/runner/Release/skillhive_admin.exe`); the Sunday walk-through passes end to end on Windows against a real server (`admin_app/integration_test/sunday_walkthrough_test.dart`): Jorge asks for 100 Honey on Saturday → the admin app pops it up and raises a Windows toast → the server clock moves to Sunday 09:00 → the admin marks it paid with a GCash reference → Jorge has a `cashout.paid` notification and his cash-out shows paid with that reference. Widget tests also cover sign-in (wrong password, a student account refused), the red counts, and mark-paid sending the reference and receipt as one multipart form. Details below. |
 | 10. SkillHive app | Code done Dec 7, 2026: `flutter analyze` clean (app, admin app, core); 7 app widget tests, 4 admin and 15 core tests pass; backend check still green (331 tests in 32 files). Exit checks: `flutter build windows` succeeds (`build/windows/x64/runner/Release/skillhive.exe`), and both end-to-end flows pass on Windows against a real server with real LiveKit calls (`integration_test/`). Learner: Ana tops up ₱200 through the test GCash checkout and sees the Honey arrive, finds Liza’s new session by search, books it, messages Liza from My Bookings and gets her reply live, then joins the call when Liza goes live, raises her hand and leaves. Tutor: Jorge goes live from "Your hive" with Miguel booked, ends the session (the booking completes and its Honey becomes cashable) and cashes out all of it to GCash. `flutter build apk --debug` succeeds (`build/app/outputs/flutter-apk/app-debug.apk`), **but the app hasn’t run on Android yet**: the emulator doesn’t start on this PC (see §12). The flows ran against `npm run dev:memory` on this PC; the deployed test API comes in Phase 11. The tests caught four app bugs, now fixed: two bottom bars took the whole phone screen; the top-up screen never saw the Honey arrive (it expected `paid`; the server says `honey_added`); every Honey update rebuilt the pages and re-opened an ended call; and the cash-out amount could be stale right after a call. Details below. |
+| Feed, follows, reactions and session pictures (2.1) | Planned Dec 8, 2026 in `docs/FEED_PLAN.md`, decisions confirmed the same day; being built before Phase 11. |
+| Shared prices, max learners and available times (2.2) | Planned Dec 9, 2026 in `docs/SHARED_PRICE_PLAN.md`; waiting for decisions G1–G10. |
 
 Phase 1 notes, for later phases:
 
@@ -422,7 +424,7 @@ Phase 8 notes, for later phases:
 
 Phase 9 notes, for later phases:
 
-- **Running it:** `cd admin_app; flutter run -d windows` talks to `http://127.0.0.1:4001`, the admin listener on this PC. For another server pass `--dart-define=API_URL=https://<pc>.<tailnet>.ts.net:8443` (Phase 11 builds the installer with it). The session is kept in Windows' credential store (flutter_secure_storage, key `skillhive_admin_session`). A non-admin account is refused at sign-in; an account that must change its password sees only that page until it has.
+- **Running it:** `cd admin_app; flutter run -d windows` talks to `http://127.0.0.1:4001`, the admin listener on this PC. For another server pass `--dart-define=API_URL=https://<pc>.<tailnet>.ts.net:4011`, the port the server's `tailscale serve` gives the admin listener (§10's "On the server"); `tool/build-installer.ps1 -Admin` builds the installer with it. The session is kept in Windows' credential store (flutter_secure_storage, key `skillhive_admin_session`). A non-admin account is refused at sign-in; an account that must change its password sees only that page until it has.
 - **Shell:** a sidebar with the 13 pages and red counts (sign-ups, tutor applications, cash-outs due, unread support) from `/admin/dashboard`, re-read every minute and after each live event; a top bar with Live / Reconnecting, the notification bell and Log out. The minimum window is 1100 × 700 (scaled for the screen's DPI), set in `windows/runner/win32_window.cpp` (`WM_GETMINMAXINFO`).
 - **Live events:** `cashout:new` and `support:new` show a pop-up in the app and a Windows toast (local_notifier; clicking the toast opens the page); `registration:new` and `tutor_application:new` show a pop-up; the other admin events refresh the lists they affect. Pop-ups close by themselves after 10 s, or 20 s for money.
 - **Pages:** Registrations (filters; approve the ticked rows or every strong match, with the skipped ones and why; batches with undo; the detail shows the ID photo, roster matches with Link, conflicts and the referrer). Enrolled students (add and edit; CSV import is checked first and then applied, with a "full roster for a new term" switch; template download). Users (correct details; deactivate or reactivate with a reason; reset password shows the temporary password once with Copy; Honey correction; Honey history). Cash-outs (Due, Open, Paid, Rejected, All; Mark paid is enabled from the payout date and sends the reference and the optional receipt in one request; reject with a reason; the receipt opens full size). Reports (6 kinds as CSV or PDF for a date range, saved through the Save dialog, with a notice when `X-Report-Truncated` is set; the audit trail with a filter). Analytics (presets and a custom range, totals, three daily charts with hover tooltips and a table view; series colours are the validated blue and orange). Notifications (inbox with mark read; announcements show the recipient count before sending). Catalog (categories, featured tutors with a tutor picker, shop items with picture upload, missions). Support inbox (two panes; Enter sends; each reply carries its own `clientId`; opening a thread marks it read).
@@ -466,7 +468,7 @@ Phase 10 notes, for later phases:
   - Screen sharing from Android isn't offered: it needs a foreground service. It's left for later, with iOS (Q8).
   - The exit check ran against `npm run dev:memory` on this PC, not a deployed test API; that comes in Phase 11. The same tests run there with `--dart-define=API_URL=...`, except the top-up step: on a real server it goes through PayMongo's test checkout by hand.
 - **Builds:**
-  - `flutter build windows` makes `build/windows/x64/runner/Release/skillhive.exe`. The first Windows build after other Flutter commands sometimes fails with "Cannot open source file … cpp_client_wrapper"; running it again works.
+  - `flutter build windows` makes `build/windows/x64/runner/Release/skillhive.exe`. If it fails with "Cannot open source file … cpp_client_wrapper", builds have alternated between `C:\` and `c:\` spellings of the project path (a PowerShell window and VS Code, say): Flutter compares build paths case-sensitively and each build deletes the files the other just unpacked. Delete `build/.last_build_id` and build again. `tool/build-installer.ps1` does both for you.
   - `flutter build apk --debug` makes `build/app/outputs/flutter-apk/app-debug.apk`. The first build took about 27 minutes (Gradle and the WebRTC plugin); later ones are much faster. A release APK needs an HTTPS API address, so Phase 11 builds it signed and pointed at the Funnel URL.
   - **Not run on Android yet.** Both emulators on this PC (Pixel 6, Small Phone) use the Android 37 image with 16 KB pages, and it hangs at start here (WHPX is available). The learner end-to-end test should run unchanged on Android: start the server with `--host-name 10.0.2.2` and pass `-d <device> --dart-define=API_URL=http://10.0.2.2:4100`. The tutor test checks the Windows-only screen-share button.
 - **Things to keep in mind:**
@@ -480,6 +482,28 @@ Phase 10 notes, for later phases:
     1. In `backend`, start the server: `npm run dev:memory -- --fake-gcash --livekit --host-name 127.0.0.1 --port 4100 --admin-port 4101`.
     2. In the root, run `flutter test integration_test/<file> -d windows --dart-define=API_URL=http://127.0.0.1:4100`, one file per run. With two files in one run, the second app sometimes failed to start.
     3. Restart the server before running them again: the tutors' test slots would overlap.
+
+App updates (added Dec 7, 2026, after Phase 10; the app is now `2.0.0+1`), for Phase 11:
+
+- **How it works:**
+  - The app asks `GET /updates/latest?platform=windows|android` (public, no sign-in) when it opens and every hour after (`lib/app/updates.dart`).
+  - A newer build shows a card in the corner of the app's pages (`lib/widgets/update_card.dart`) and in Settings > About. Later folds the card away for that version; Settings still offers it.
+  - Install now downloads `GET /updates/:id/file` and checks it against the SHA-256 the server published. A file that doesn't match is deleted, not installed.
+  - On Windows the app runs the installer (`installer/skillhive.iss`) silently with `/relaunch=1` and closes; SkillHive opens again on the new version. The install is per-user, so updating needs no administrator.
+  - On Android it hands the APK to the phone's installer, which asks the person to confirm (`MainActivity.kt`, a FileProvider, `REQUEST_INSTALL_PACKAGES`). The first time, Android also asks them to allow SkillHive to install apps.
+  - iOS never checks. Neither app shows the server's address anywhere (Settings and the admin app's sign-in page no longer do).
+- **Publishing a build:**
+  1. Raise `version:` in `pubspec.yaml` (for Android, don't let the `+N` go down) and add its section to `CHANGELOG.md`.
+  2. Run `.\tool\build-installer.ps1 -Publish` for Windows, or `.\tool\build-installer.ps1 -Apk -Publish` for Android.
+  3. The script signs in as an admin and refuses a version that isn't newer before it builds. It builds with `--dart-define=API_URL=...`, checks the build carries that address, then uploads to `POST /admin/updates` (admin API, admins only, multipart).
+  4. It reads the addresses from `-ApiUrl` and `-AdminUrl`, or from the `SKILLHIVE_API_URL` and `SKILLHIVE_ADMIN_URL` environment variables. They are never written in the repository, and the script never prints them.
+  5. Without `-Publish` it only makes `dist/SkillHive-Setup-<version>.exe` or `dist/SkillHive-<version>.apk`, for a first install by hand.
+- **On the server:**
+  - It keeps the two newest builds of each platform in `RELEASES_DIR` (default `./releases`, git-ignored), with their records in `app_releases`.
+  - Publishing and the admin app need the admin listener reachable over the tailnet, and only there: `tailscale serve --bg --https=4011 http://127.0.0.1:4011` (Serve, never Funnel). 443 and 8443 are Funnel, so they're public, and 10000 belongs to another system on that PC.
+- **The admin app's installer:** `.\tool\build-installer.ps1 -Admin` builds `admin_app` with `-AdminUrl` (or `SKILLHIVE_ADMIN_URL`) as its `API_URL` and makes `dist/SkillHive-Admin-Setup-<version>.exe` (`admin_app/installer/skillhive_admin.iss`). It has its own AppId, so it installs beside SkillHive, per user. The admin app has no updater: install a newer one over it by hand. It works only on a PC on the tailnet.
+- **Android signing:** release APKs are still signed with this PC's debug key. A phone installs an update only when it is signed with the same key as the installed app. Set up a release key before the first real install, or every APK has to be built on this PC.
+- **Tests:** `test/app_update_test.dart` (versions, reading a release, the download check, the card, Settings, no address on screen) and `backend/test/updates.test.ts`.
 
 ---
 

@@ -12,6 +12,10 @@ import 'package:skillhive/app/live_events.dart';
 import 'package:skillhive/app/platform.dart';
 import 'package:skillhive/app/session.dart';
 import 'package:skillhive/app/settings.dart';
+import 'package:skillhive/app/updates.dart';
+import 'package:skillhive/data/picture_cache.dart';
+import 'package:skillhive/data/pictures.dart';
+import 'package:skillhive/models/app_update.dart';
 import 'package:skillhive_core/skillhive_core.dart';
 
 /// A request the fake server received, with its body as text.
@@ -49,6 +53,15 @@ class FakeServer implements HttpClientAdapter {
     requests.add(request);
     final route = routes['${options.method} ${options.path}'];
     final answer = route == null ? (status: 404, body: {'error': {'code': 'not_found', 'message': 'No route ${options.method} ${options.path}'}}) : route(request);
+    // A response a test builds itself (a download that stops halfway, say).
+    if (answer is ResponseBody) return answer;
+    // A file (an app update): its bytes, as the server sends them.
+    if (answer is Uint8List) {
+      return ResponseBody.fromBytes(answer, 200, headers: {
+        Headers.contentTypeHeader: ['application/octet-stream'],
+        Headers.contentLengthHeader: ['${answer.length}'],
+      });
+    }
     final (int status, Object? json) = switch (answer) {
       (status: final int s, body: final Object? b) => (s, b),
       _ => (200, answer),
@@ -93,8 +106,74 @@ class FakeConnection implements LiveConnection {
   void dispose() => _events.close();
 }
 
+/// Stands in for the machine when updating (lib/app/update_host.dart): files are kept in memory
+/// and "installing" is only recorded. [platform] null: updates are off, as on iOS.
+class FakeUpdateHost implements UpdateHost {
+  FakeUpdateHost({this.platform, this.version = const AppVersion(2, 0, 0, build: 1)});
+
+  @override
+  final String? platform;
+  final AppVersion? version;
+  final files = <String, List<int>>{};
+  final installed = <String>[];
+
+  @override
+  Future<AppVersion?> installedVersion() async => version;
+
+  @override
+  Future<String> downloadDirectory() async => '/downloads';
+
+  @override
+  Future<void> writeFile(String path, Stream<List<int>> bytes) async {
+    final out = <int>[];
+    await for (final chunk in bytes) {
+      out.addAll(chunk);
+    }
+    files[path] = out;
+  }
+
+  @override
+  Future<void> deleteFile(String path) async => files.remove(path);
+
+  @override
+  Future<void> install(String path) async => installed.add(path);
+}
+
+/// The photos the next picks return, in order.
+class FakePhotos implements PhotoPicker {
+  final picks = <List<PickedImage>>[];
+
+  @override
+  Future<PickedImage?> pick({bool camera = false}) async => picks.isEmpty ? null : picks.removeAt(0).firstOrNull;
+
+  @override
+  Future<List<PickedImage>> pickMany({int limit = 6}) async => picks.isEmpty ? const [] : picks.removeAt(0).take(limit).toList();
+
+  @override
+  bool get hasCamera => false;
+}
+
+/// Sends pictures as picked (shrinking needs the engine's decoder).
+class PassThroughShrinker implements PictureShrinker {
+  @override
+  Future<Uint8List> shrink(Uint8List input) async => input;
+}
+
+/// Pictures never arrive in widget tests: each keeps its main colour.
+class NoPictures implements PictureStore {
+  @override
+  Future<Uint8List> load(String url) => Completer<Uint8List>().future;
+}
+
+/// A 1×1 PNG.
+final onePixelPng = Uint8List.fromList(base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='));
+
 class Harness {
-  Harness(this.server, {bool signedIn = false}) : store = MemoryTokenStore(), connection = FakeConnection() {
+  /// [updateHost]: updates are off unless a test hands in a host with a platform.
+  Harness(this.server, {bool signedIn = false, UpdateHost? updateHost})
+    : store = MemoryTokenStore(),
+      connection = FakeConnection(),
+      updateHost = updateHost ?? FakeUpdateHost() {
     if (signedIn) store.write(AuthTokens.fromJson(tokens('signed-in')));
     api = HiveApi(serverUrl: 'http://skillhive.test:4000', tokenStore: store, adapter: server);
   }
@@ -102,6 +181,8 @@ class Harness {
   final FakeServer server;
   final MemoryTokenStore store;
   final FakeConnection connection;
+  final UpdateHost updateHost;
+  final photos = FakePhotos();
   final opened = <Uri>[];
   late final HiveApi api;
 
@@ -119,6 +200,10 @@ class Harness {
           apiProvider.overrideWithValue(api),
           preferencesProvider.overrideWithValue(preferences),
           liveConnectionProvider.overrideWithValue(() => connection),
+          updateHostProvider.overrideWithValue(updateHost),
+          imagesProvider.overrideWithValue(photos),
+          pictureShrinkerProvider.overrideWithValue(PassThroughShrinker()),
+          pictureStoreProvider.overrideWithValue(NoPictures()),
           urlOpenerProvider.overrideWithValue((uri) async {
             opened.add(uri);
             return true;
@@ -274,6 +359,50 @@ Map<String, dynamic> topup({String status = 'awaiting_gcash'}) => {
 
 Map<String, Object?> page(List<Object?> items) => {'items': items, 'page': 1, 'hasMore': false};
 
+Map<String, dynamic> picture(int i) => {
+  'id': 'img$i',
+  'cardUrl': '/api/v1/files/sessions/AAAAAAAAAAAAAAAAAAAAA$i-card.webp',
+  'fullUrl': '/api/v1/files/sessions/AAAAAAAAAAAAAAAAAAAAA$i-full.webp',
+  'width': 1200,
+  'height': 900,
+  'color': '#336699',
+};
+
+Map<String, dynamic> reactions({Map<String, int> counts = const {}, String? mine}) {
+  final all = {for (final k in const ['like', 'love', 'haha', 'wow', 'sad']) k: counts[k] ?? 0};
+  final top = all.keys.where((k) => all[k]! > 0).toList()..sort((a, b) => all[b]!.compareTo(all[a]!));
+  return {'total': all.values.fold<int>(0, (a, b) => a + b), 'counts': all, 'top': top.take(3).toList(), 'mine': mine};
+}
+
+/// One post in the feed (backend FeedItem).
+Map<String, dynamic> feedItem({
+  String id = 'p1',
+  String title = 'Python basics',
+  String tutorId = 't1',
+  String tutorName = 'Jorge Mirano',
+  int pictures = 0,
+  bool? following = false,
+  Map<String, dynamic>? reacted,
+  Map<String, dynamic>? topReview,
+}) => {
+  ...sessionCard(),
+  'id': id,
+  'title': title,
+  'tutor': {...tutorCard(), 'id': tutorId, 'fullName': tutorName, 'initials': tutorName.split(' ').map((w) => w[0]).join(), 'followerCount': 3},
+  'cover': pictures > 0 ? picture(0)['cardUrl'] : null,
+  'description': 'Loops, functions and your first program.',
+  'descriptionTruncated': false,
+  'images': [for (var i = 0; i < pictures; i++) picture(i)],
+  'post': {'kind': 'new_session', 'at': DateTime.now().toUtc().toIso8601String(), 'newTimes': 2},
+  'following': following,
+  'openSlots': [slot(id: 's-$id')],
+  'moreOpenSlots': 0,
+  'reactions': reacted ?? reactions(),
+  'topReview': topReview,
+};
+
+Map<String, dynamic> feedPage(List<Map<String, dynamic>> items, {String? next}) => {'items': items, 'nextCursor': next};
+
 /// What every signed-in screen asks for in the background.
 Map<String, FakeRoute> baseRoutes({bool tutor = false, int balance = 300, int cashable = 0}) => {
   'GET /me': (_) => {'user': me(tutor: tutor, balance: balance, cashable: cashable)},
@@ -286,6 +415,8 @@ Map<String, FakeRoute> baseRoutes({bool tutor = false, int balance = 300, int ca
     ],
   },
   'GET /featured-tutors': (_) => {'source': 'auto', 'tutors': [tutorCard()]},
+  'GET /feed': (_) => feedPage(const []),
+  'GET /me/following': (_) => page(const []),
   'GET /conversations': (_) => {'conversations': <Object>[]},
   'GET /cart': (_) => {'cart': {'items': <Object>[], 'payableTotalHoney': 0, 'balance': balance, 'shortBy': 0}},
 };

@@ -36,7 +36,7 @@ void main() {
       },
     );
     await logIn(tester, 'ana.lopez');
-    await pumpUntil(tester, find.text('Hi, Ana!'));
+    await pumpUntil(tester, find.text('Welcome back to the hive, Ana'));
     int balance(Map<String, dynamic> me) => me.obj('user').obj('wallet').integer('balance');
     final before = balance(await api.get('/me'));
 
@@ -60,7 +60,7 @@ void main() {
     await pumpUntil(tester, find.text(open.title));
     await tapClear(tester, find.text(open.title));
     await pumpUntil(tester, find.byKey(ValueKey('slot-${open.slotId}')));
-    expect(find.text('2 seats left'), findsOneWidget);
+    expect(find.text('2 seats left'), findsWidgets); // the badge, the topic and (wide) the booking panel
     await tapClear(tester, find.byKey(const ValueKey('session-book')));
     await pumpUntil(tester, find.byKey(const ValueKey('checkout-pay')));
     await tapClear(tester, find.byKey(const ValueKey('checkout-pay')));

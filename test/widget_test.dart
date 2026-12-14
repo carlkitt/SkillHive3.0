@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:skillhive/widgets/hive_glow.dart';
 
 import 'support/fakes.dart';
 
@@ -24,11 +25,11 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('login-submit')));
     await settle(tester);
 
-    expect(find.text('Hi, Maria!'), findsOneWidget);
+    expect(find.text('Welcome back to the hive, Maria'), findsOneWidget);
     expect(find.text('300'), findsOneWidget); // the Honey balance chip
     expect(find.text('Programming'), findsOneWidget);
     expect(find.text('Jorge Mirano'), findsOneWidget);
-    expect(find.text('Level 2'), findsOneWidget);
+    expect(tester.widget<HexLevelBadge>(find.byType(HexLevelBadge)).level, 2);
   });
 
   testWidgets('a guest can browse, and is asked to log in for anything personal', (tester) async {
@@ -151,14 +152,21 @@ void main() {
 
     expect(server.last('POST', '/wallet/topups').json['pesos'], 200);
     expect(h.opened.single.toString(), 'https://gcash.test/checkout/pi_1');
-    expect(find.text('Waiting for GCash'), findsOneWidget);
+    // The wallet waits for GCash itself, asking every few seconds.
+    expect(find.text('Waiting for GCash…'), findsOneWidget);
+    expect(find.byKey(const ValueKey('topup-pay')), findsNothing);
 
+    // The next check (4 s after Pay) finds it paid; the news shows for 2.6 s.
     status = 'honey_added';
     server.routes['GET /me'] = (_) => {'user': me(balance: 490)};
-    await tester.tap(find.byKey(const ValueKey('topup-check')));
-    await settle(tester);
-    expect(find.text('Honey added!'), findsOneWidget);
-    expect(find.text('+190 Honey'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+    await settle(tester, 5);
+    expect(find.text('+190 Honey added'), findsOneWidget);
+    expect(tester.widget<Text>(find.byKey(const ValueKey('wallet-balance'))).data, '490');
+
+    // Then Pay again.
+    await settle(tester, 60);
+    expect(find.byKey(const ValueKey('topup-pay')), findsOneWidget);
   });
 
   testWidgets('chat: sending carries a clientId; a message from the socket appears', (tester) async {

@@ -5,6 +5,7 @@ import { initModels } from './db/models.js';
 import { createDeps } from './deps.js';
 import { createLogger } from './lib/logger.js';
 import { ensureDefaultMissions } from './modules/gamification/missions.service.js';
+import { backfillPosts } from './modules/social/feed.service.js';
 import { startApi } from './runtime.js';
 
 async function main(): Promise<void> {
@@ -17,6 +18,9 @@ async function main(): Promise<void> {
   await connectDatabase(config.mongo.uri, logger);
   await initModels();
   await ensureDefaultMissions();
+  // Sessions that had times before the feed existed go into it (FEED_PLAN).
+  const posted = await backfillPosts();
+  if (posted > 0) logger.info({ posted }, 'added existing sessions to the feed');
 
   const api = await startApi(deps);
   if (!deps.paymongo) logger.warn('PAYMONGO_SECRET_KEY is not set: GCash top-ups are off');

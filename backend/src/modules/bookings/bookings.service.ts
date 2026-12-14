@@ -8,10 +8,18 @@ import { objectIdSchema, pageSchema, toPage, type Page } from '../../http/valida
 import { Booking, type BookingDoc, type BookingStatus, type CancelledBy } from '../../models/booking.js';
 import { Category } from '../../models/category.js';
 import { Slot, type SlotDoc } from '../../models/slot.js';
-import { TutoringSession } from '../../models/tutoring-session.js';
+import { TutoringSession, type TutoringSessionDoc } from '../../models/tutoring-session.js';
 import { User } from '../../models/user.js';
 import { recordAudit, type AuditEntry } from '../audit/audit.service.js';
-import { TUTOR_PUBLIC_FIELDS, toSlotView, type SlotView } from '../catalog/presenter.js';
+import {
+  TUTOR_PUBLIC_FIELDS,
+  toCategoryView,
+  toSessionImageView,
+  toSlotView,
+  type CategoryView,
+  type SessionImageView,
+  type SlotView,
+} from '../catalog/presenter.js';
 import { track } from '../gamification/missions.service.js';
 import { closeVideoRoom } from '../live/video.js';
 import { addXp, announceLevelUps, type LevelUp } from '../gamification/points.service.js';
@@ -19,6 +27,7 @@ import { notify } from '../notifications/notifications.service.js';
 import { reviewsForBookings } from '../reviews/reviews.service.js';
 import { toPublicUser, type PublicUser } from '../users/presenter.js';
 import { credit, debit, getWallet, type WalletState } from '../wallet/wallet.service.js';
+import { refreshSessionPrice, topicPrice } from '../tutor/pricing.js';
 import { discountFor, findOwnedVoucher, ownedVouchers, returnVoucher, toVoucherView, useVoucher, type VoucherView } from './vouchers.js';
 
 /**
@@ -106,7 +115,7 @@ export interface BookingView {
   startsAt: string;
   endsAt: string;
   slot: SlotView | null;
-  session: { id: string; title: string };
+  session: BookedSessionView;
   tutor: PublicUser | null;
   /** Learners may cancel up to CANCEL_WINDOW_HOURS before the start (full refund). */
   cancel: { allowed: boolean; deadline: string };
@@ -121,6 +130,18 @@ export interface BookingView {
   createdAt: string;
 }
 
+/** The booked session as the learner's Bookings page shows it: what it is about and its cover. */
+export interface BookedSessionView {
+  id: string;
+  title: string;
+  description: string;
+  skills: string[];
+  /** Null once the session or its category is gone. */
+  category: Pick<CategoryView, 'id' | 'name' | 'color' | 'icon'> | null;
+  /** The session's first picture; null without pictures. */
+  picture: SessionImageView | null;
+}
+
 function cancelDeadline(deps: Deps, startsAt: Date): Date {
   return new Date(startsAt.getTime() - deps.config.business.bookings.cancelWindowHours * HOUR);
 }
@@ -128,8 +149,12 @@ function cancelDeadline(deps: Deps, startsAt: Date): Date {
 export async function toBookingViews(deps: Deps, bookings: BookingDoc[]): Promise<BookingView[]> {
   if (bookings.length === 0) return [];
   const slots = new Map((await Slot.find({ _id: { $in: bookings.map((b) => b.slot) } }).lean()).map((s) => [String(s._id), s]));
-  const sessions = new Map(
-    (await TutoringSession.find({ _id: { $in: bookings.map((b) => b.session) } }).select({ title: 1 }).lean()).map((s) => [String(s._id), s]),
+  const sessionRows = await TutoringSession.find({ _id: { $in: bookings.map((b) => b.session) } })
+    .select({ title: 1, description: 1, skills: 1, category: 1, images: 1 })
+    .lean();
+  const sessions = new Map(sessionRows.map((s) => [String(s._id), s]));
+  const categories = new Map(
+    (await Category.find({ _id: { $in: sessionRows.map((s) => s.category) } }).lean()).map((c) => [String(c._id), toCategoryView(c)]),
   );
   const tutors = new Map(
     (await User.find({ _id: { $in: bookings.map((b) => b.tutor) } }).select(TUTOR_PUBLIC_FIELDS).lean()).map((u) => [String(u._id), u]),
@@ -152,7 +177,7 @@ export async function toBookingViews(deps: Deps, bookings: BookingDoc[]): Promis
       startsAt: b.startsAt.toISOString(),
       endsAt: b.endsAt.toISOString(),
       slot: slot ? toSlotView(slot) : null,
-      session: { id: String(b.session), title: sessions.get(String(b.session))?.title ?? 'Session' },
+      session: bookedSession(String(b.session), sessions.get(String(b.session)), categories),
       tutor: tutor ? toPublicUser(tutor) : null,
       cancel: { allowed: b.status === 'confirmed' && now <= deadline, deadline: deadline.toISOString() },
       cancelledBy: b.cancelledBy ?? undefined,
@@ -165,6 +190,21 @@ export async function toBookingViews(deps: Deps, bookings: BookingDoc[]): Promis
       createdAt: b.createdAt.toISOString(),
     };
   });
+}
+
+type BookedSessionRow = Pick<TutoringSessionDoc, 'title' | 'description' | 'skills' | 'category' | 'images'>;
+
+function bookedSession(id: string, row: BookedSessionRow | undefined, categories: Map<string, CategoryView>): BookedSessionView {
+  const category = row ? categories.get(String(row.category)) : undefined;
+  const first = row?.images?.[0];
+  return {
+    id,
+    title: row?.title ?? 'Session',
+    description: row?.description ?? '',
+    skills: row?.skills ?? [],
+    category: category ? { id: category.id, name: category.name, color: category.color, icon: category.icon } : null,
+    picture: first ? toSessionImageView(first) : null,
+  };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -181,14 +221,15 @@ export async function quoteBooking(deps: Deps, learnerId: string, input: z.infer
 
   const vouchers = await ownedVouchers(learnerId);
   const chosen = input.voucherItemId ? await findOwnedVoucher(learnerId, input.voucherItemId) : null;
-  const priceHoney = ts.priceHoney;
+  // The topic's own price.
+  const priceHoney = topicPrice(slot, ts);
   const discountHoney = discountFor(priceHoney, chosen?.voucher);
   const paidHoney = priceHoney - discountHoney;
   const { balance } = await getWallet(learnerId);
   const problem = slotProblem(slot, ctx.open(slot), learnerId, ctx.booked(slot._id), now);
 
   return {
-    slot: toSlotView(slot),
+    slot: toSlotView(slot, ts.priceHoney),
     session: { id: String(ts._id), title: ts.title },
     priceHoney,
     voucher: chosen ? toVoucherView(chosen) : null,
@@ -251,11 +292,13 @@ export async function bookInSession(
 
   const bookingId = new Types.ObjectId();
   const voucher = req.voucherItemId ? await useVoucher(session, learnerId, req.voucherItemId, bookingId, now) : null;
-  const discountHoney = discountFor(ts.priceHoney, voucher?.voucher);
-  const paidHoney = ts.priceHoney - discountHoney;
+  // The topic's own price, as the slot holds it now.
+  const priceHoney = topicPrice(slot, ts);
+  const discountHoney = discountFor(priceHoney, voucher?.voucher);
+  const paidHoney = priceHoney - discountHoney;
   if (req.expectedPaidHoney !== undefined && req.expectedPaidHoney !== paidHoney) {
     throw conflict('price_changed', `The total is now ${paidHoney} Honey. Please check it and try again.`, {
-      priceHoney: ts.priceHoney,
+      priceHoney,
       discountHoney,
       paidHoney,
     });
@@ -275,7 +318,7 @@ export async function bookInSession(
           endsAt: slot.endsAt,
           status: 'confirmed',
           escrow: 'held',
-          priceHoney: ts.priceHoney,
+          priceHoney,
           discountHoney,
           paidHoney,
           voucher: voucher ? { item: voucher._id, name: voucher.name, code: voucher.voucher?.code } : undefined,
@@ -533,6 +576,7 @@ export async function cancelSlotWithRefunds(
     if (input.audit) {
       await recordAudit({ ...input.audit, details: { ...input.audit.details, refunded: results.length } }, session);
     }
+    await refreshSessionPrice(cancelled.session, now, session);
     return { slot: cancelled, refunds: results };
   });
   await closeVideoRoom(deps, slot.roomName);
@@ -611,6 +655,7 @@ export async function completeSlot(
     if (input.audit) {
       await recordAudit({ ...input.audit, details: { ...input.audit.details, completed: completed.length, earnedHoney } }, session);
     }
+    await refreshSessionPrice(slot.session, now, session);
     return { slot, title: ts?.title ?? 'Your session', completed, earnedHoney, wallet, levelUps };
   });
 

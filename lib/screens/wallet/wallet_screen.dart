@@ -1,124 +1,153 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:skillhive_core/skillhive_core.dart';
 
-import '../../app/platform.dart';
 import '../../app/session.dart';
 import '../../data/providers.dart';
 import '../../models/models.dart';
 import '../../widgets/common.dart';
+import '../../widgets/hive_look.dart';
+import '../home/home_frame.dart';
+import 'wallet_parts.dart';
 
-/// The Honey wallet: balance, GCash top-up (packs or another amount) and recent activity.
+/// The Honey wallet (the Honey wallet design): your Honey in a jar on a dark card (with what a
+/// tutor can cash out), the GCash top-up, and the recent activity with All · In · Out.
+///
+/// Phones get a honey title bar with Back and a bee. Wide windows keep Home's honey bar, with
+/// Back to Profile over the page, and the activity in a column of its own once there is room.
 class WalletScreen extends ConsumerWidget {
   const WalletScreen({super.key});
+
+  /// The desktop design's page.
+  static const _pageMax = 1120.0;
+  static const _columnGap = 20.0;
+
+  /// From here (the page's width) the activity gets its own column.
+  static const _twoColumnsFrom = 940.0;
+
+  /// One column on a wide window, when there's no room for two.
+  static const _oneColumnMax = 720.0;
+
+  Future<void> _refresh(WidgetRef ref) async {
+    try {
+      await Future.wait([
+        ref.refresh(walletProvider.future),
+        ref.refresh(transactionsProvider.future),
+        ref.read(sessionProvider.notifier).refreshMe(),
+      ]);
+    } catch (_) {
+      // Whatever didn't load shows its own error.
+    }
+  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final page = ref.watch(walletProvider);
-    final txs = ref.watch(transactionsProvider);
     final me = ref.watch(meProvider);
-    return Scaffold(
-      appBar: AppBar(title: const Text('Honey wallet')),
+    void back() {
+      if (context.canPop()) {
+        context.pop();
+      } else {
+        context.go('/profile');
+      }
+    }
+
+    return HomeFrame(
+      phoneHeader: HoneyPageBar(
+        title: 'Honey wallet',
+        onBack: back,
+        actions: const [
+          Padding(
+            padding: EdgeInsets.only(right: 6),
+            child: ExcludeSemantics(
+              child: Bobbing(height: 4, child: Icon(Icons.emoji_nature_rounded, size: 24, color: HiveLook.propolis)),
+            ),
+          ),
+        ],
+      ),
       body: AsyncView(
         value: page,
         onRetry: () => ref.invalidate(walletProvider),
-        builder: (w) => PageBody(
-          onRefresh: () async {
-            ref.invalidate(walletProvider);
-            ref.invalidate(transactionsProvider);
-          },
-          children: [
-            _BalanceCard(wallet: w.wallet, tutor: me?.isTutor == true),
-            const SectionTitle('Top up with GCash'),
-            if (!w.options.available)
-              const InfoStrip(text: 'GCash top-ups aren’t available right now. Please try again later.', icon: Icons.cloud_off_rounded)
-            else
-              TopupForm(options: w.options),
-            if (w.pending.isNotEmpty) ...[
-              const SectionTitle('Waiting for GCash'),
-              for (final t in w.pending)
-                Card(
-                  margin: const EdgeInsets.only(bottom: 8),
-                  child: ListTile(
-                    leading: const Icon(Icons.hourglass_top_rounded, color: HiveColors.honey),
-                    title: Text('${HiveFormat.pesos(t.pesos)} → ${HiveFormat.honey(t.honey)}'),
-                    subtitle: Text('${t.reference} · started ${HiveFormat.ago(t.createdAt)}'),
-                    trailing: const Icon(Icons.chevron_right_rounded),
-                    onTap: () => context.push('/wallet/topup/${t.reference}'),
-                  ),
-                ),
-            ],
-            const SectionTitle('Recent activity'),
-            AsyncView(
-              value: txs,
-              onRetry: () => ref.invalidate(transactionsProvider),
-              builder: (p) => p.items.isEmpty
-                  ? const Padding(padding: EdgeInsets.all(16), child: Text('Your Honey activity shows here.'))
-                  : Card(
-                      margin: EdgeInsets.zero,
-                      child: Column(
-                        children: [
-                          for (final t in p.items)
-                            ListTile(
-                              leading: Icon(
-                                t.amount >= 0 ? Icons.south_west_rounded : Icons.north_east_rounded,
-                                color: t.amount >= 0 ? HiveColors.leaf : HiveColors.muted,
-                              ),
-                              title: Text(t.label),
-                              subtitle: Text([HiveFormat.dateTime(t.createdAt), if (t.note != null) t.note!].join(' · ')),
-                              trailing: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                crossAxisAlignment: CrossAxisAlignment.end,
-                                children: [
-                                  Text(
-                                    '${t.amount >= 0 ? '+' : '−'}${HiveFormat.count(t.amount.abs())}',
-                                    style: Theme.of(context).textTheme.titleSmall,
-                                  ),
-                                  Text('Balance ${HiveFormat.count(t.balanceAfter)}', style: Theme.of(context).textTheme.bodySmall),
-                                ],
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-            ),
-          ],
-        ),
+        builder: (w) {
+          // The session's wallet follows live events; the page's may be a moment older.
+          final wallet = me?.wallet ?? w.wallet;
+          final tutor = me?.isTutor == true;
+          final parts = _Parts(
+            wallet: wallet,
+            tutor: tutor,
+            page: w,
+            onCashOut: tutor && wallet.cashable > 0 ? () => context.push('/hive/cashout') : null,
+          );
+          return LayoutBuilder(
+            builder: (context, box) =>
+                isWide(context) ? _onWide(context, ref, parts, box.maxWidth, back) : _onPhone(context, ref, parts, box.maxWidth),
+          );
+        },
       ),
     );
   }
-}
 
-class _BalanceCard extends StatelessWidget {
-  const _BalanceCard({required this.wallet, required this.tutor});
+  /// Phones: one column under the honey, as the phone design stacks it.
+  Widget _onPhone(BuildContext context, WidgetRef ref, _Parts parts, double width) {
+    final side = math.max(14.0, (width - 640) / 2);
+    return _scroller(
+      ref,
+      padding: EdgeInsets.fromLTRB(side, HomeFrame.topGap(context) + 4, side, 24),
+      gap: 16,
+      blocks: [
+        Entrance(delay: const Duration(milliseconds: 100), child: parts.hero(wide: false)),
+        Entrance(delay: const Duration(milliseconds: 200), child: parts.topup(wide: false)),
+        Entrance(delay: const Duration(milliseconds: 300), child: parts.activity(wide: false)),
+      ],
+    );
+  }
 
-  final WalletState wallet;
-  final bool tutor;
+  /// Wide windows: Back to Profile, then the jar and the top-up beside the activity.
+  Widget _onWide(BuildContext context, WidgetRef ref, _Parts parts, double width, VoidCallback back) {
+    final two = width - 64 >= _twoColumnsFrom;
+    final content = two ? math.min(_pageMax, width - 64) : math.min(_oneColumnMax, width - 56);
+    final side = (width - content) / 2;
+    final hero = Entrance(delay: const Duration(milliseconds: 150), child: parts.hero(wide: true));
+    final topup = Entrance(delay: const Duration(milliseconds: 250), child: parts.topup(wide: true));
+    final activity = Entrance(delay: const Duration(milliseconds: 300), child: parts.activity(wide: true));
+    return _scroller(
+      ref,
+      padding: EdgeInsets.fromLTRB(side, HomeFrame.topGap(context) + 10, side, 40),
+      gap: _columnGap,
+      blocks: [
+        Entrance(delay: const Duration(milliseconds: 100), child: _WideTitle(onBack: back)),
+        if (two)
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: Column(children: [hero, const SizedBox(height: _columnGap), topup])),
+              const SizedBox(width: _columnGap),
+              Expanded(child: activity),
+            ],
+          )
+        else ...[
+          hero,
+          topup,
+          activity,
+        ],
+      ],
+    );
+  }
 
-  @override
-  Widget build(BuildContext context) {
-    const ink = HiveColors.propolis;
-    return Container(
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(color: HiveColors.honeySoft, borderRadius: BorderRadius.circular(HiveTheme.cardRadius)),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+  Widget _scroller(WidgetRef ref, {required EdgeInsets padding, required double gap, required List<Widget> blocks}) {
+    return RefreshIndicator(
+      color: HiveLook.propolis,
+      backgroundColor: HiveLook.honey,
+      onRefresh: () => _refresh(ref),
+      child: ListView(
+        key: const ValueKey('wallet-scroll'),
+        padding: padding,
         children: [
-          Text('Your Honey', style: Theme.of(context).textTheme.labelLarge?.copyWith(color: ink)),
-          const SizedBox(height: 4),
-          HoneyAmount(
-            wallet.balance,
-            key: const ValueKey('wallet-balance'),
-            style: Theme.of(context).textTheme.displaySmall?.copyWith(color: ink, fontWeight: FontWeight.w800),
-          ),
-          if (tutor) ...[
-            const SizedBox(height: 8),
-            Text(
-              'Ready to cash out: ${HiveFormat.honey(wallet.cashable)}${wallet.cashoutHeld > 0 ? ' · on the way to GCash: ${HiveFormat.honey(wallet.cashoutHeld)}' : ''}',
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: ink),
-            ),
+          for (var i = 0; i < blocks.length; i++) ...[
+            if (i > 0) SizedBox(height: gap),
+            blocks[i],
           ],
         ],
       ),
@@ -126,158 +155,58 @@ class _BalanceCard extends StatelessWidget {
   }
 }
 
-/// Packs (100/200/500/1,000 pesos), any other amount in steps, and "Pay ₱X with GCash".
-class TopupForm extends ConsumerStatefulWidget {
-  const TopupForm({super.key, required this.options});
+/// The wallet's pieces, in either design.
+class _Parts {
+  const _Parts({required this.wallet, required this.tutor, required this.page, required this.onCashOut});
 
-  final TopupOptions options;
+  final WalletState wallet;
+  final bool tutor;
+  final WalletPage page;
+  final VoidCallback? onCashOut;
 
-  @override
-  ConsumerState<TopupForm> createState() => _TopupFormState();
+  Widget hero({required bool wide}) => WalletHero(wallet: wallet, tutor: tutor, wide: wide, onCashOut: onCashOut);
+
+  Widget topup({required bool wide}) => TopupCard(options: page.options, pending: page.pending, wide: wide);
+
+  Widget activity({required bool wide}) => ActivityCard(wide: wide);
 }
 
-class _TopupFormState extends ConsumerState<TopupForm> {
-  late int _pesos = widget.options.packs.isNotEmpty ? widget.options.packs[min(1, widget.options.packs.length - 1)].pesos : widget.options.minPesos;
-  final _other = TextEditingController();
-  bool _custom = false;
+/// Wide windows: Back, and "Honey wallet" under "Profile".
+class _WideTitle extends StatelessWidget {
+  const _WideTitle({required this.onBack});
 
-  static int min(int a, int b) => a < b ? a : b;
-
-  @override
-  void dispose() {
-    _other.dispose();
-    super.dispose();
-  }
-
-  int get _amount => _custom ? (int.tryParse(_other.text) ?? 0) : _pesos;
-
-  Future<void> _pay() async {
-    final problem = widget.options.problemWith(_amount);
-    if (problem != null) {
-      showMessage(context, problem);
-      return;
-    }
-    try {
-      final res = await ref.read(apiProvider).post('/wallet/topups', body: {'pesos': _amount});
-      final topup = Topup.fromJson(res.obj('topup'));
-      ref.invalidate(walletProvider);
-      final url = topup.checkoutUrl;
-      if (url != null) {
-        final opened = await ref.read(urlOpenerProvider)(Uri.parse(url));
-        if (!opened && mounted) showMessage(context, 'Couldn’t open GCash. Use “Open GCash again” on the next screen.');
-      }
-      if (mounted) context.push('/wallet/topup/${topup.reference}');
-    } catch (e) {
-      if (mounted) showError(context, e);
-    }
-  }
+  final VoidCallback onBack;
 
   @override
   Widget build(BuildContext context) {
-    final o = widget.options;
-    final amount = _amount;
-    final problem = _custom && _other.text.isNotEmpty ? o.problemWith(amount) : null;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+    final look = HiveLook.of(context);
+    return Row(
       children: [
-        LayoutBuilder(
-          builder: (context, c) {
-            final cols = c.maxWidth >= 520 ? 4 : 2;
-            final w = (c.maxWidth - (cols - 1) * 8) / cols;
-            return Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final p in o.packs)
-                  SizedBox(
-                    width: w,
-                    child: _PackTile(
-                      pack: p,
-                      selected: !_custom && _pesos == p.pesos,
-                      onTap: () => setState(() {
-                        _custom = false;
-                        _pesos = p.pesos;
-                      }),
-                    ),
-                  ),
-              ],
-            );
-          },
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          key: const ValueKey('topup-amount'),
-          controller: _other,
-          keyboardType: TextInputType.number,
-          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-          onTap: () => setState(() => _custom = true),
-          onChanged: (_) => setState(() => _custom = true),
-          decoration: InputDecoration(
-            labelText: 'Another amount',
-            prefixText: '₱ ',
-            helperText: 'From ${HiveFormat.pesos(o.minPesos)} to ${HiveFormat.pesos(o.maxPesos)}, in steps of ${HiveFormat.pesos(o.stepPesos)}',
-            errorText: problem,
+        IconButton(
+          tooltip: 'Back to Profile',
+          onPressed: onBack,
+          style: IconButton.styleFrom(
+            backgroundColor: look.card,
+            foregroundColor: look.ink,
+            fixedSize: const Size(40, 40),
+            minimumSize: const Size(40, 40),
+            padding: EdgeInsets.zero,
+            side: BorderSide(color: look.line),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
           ),
+          icon: const Icon(Icons.arrow_back_rounded, size: 21),
         ),
-        const SizedBox(height: 12),
-        if (amount > 0 && problem == null)
-          Text(
-            'You get ${HiveFormat.honey(o.honeyFor(amount))} (${o.honeyPer100Pesos} Honey per ₱100).',
-            style: Theme.of(context).textTheme.bodyMedium,
-            textAlign: TextAlign.center,
-          ),
-        const SizedBox(height: 12),
-        SizedBox(
-          height: 54,
-          child: BusyButton(
-            key: const ValueKey('topup-pay'),
-            label: 'Pay ${HiveFormat.pesos(amount)} with GCash',
-            style: FilledButton.styleFrom(backgroundColor: HiveColors.gcashBlue, foregroundColor: HiveColors.white),
-            onPressed: amount > 0 && problem == null ? _pay : null,
-          ),
-        ),
-        const SizedBox(height: 6),
-        Text(
-          'You’ll finish paying in GCash. Honey is added as soon as GCash confirms.',
-          style: Theme.of(context).textTheme.bodySmall,
-          textAlign: TextAlign.center,
-        ),
-      ],
-    );
-  }
-}
-
-class _PackTile extends StatelessWidget {
-  const _PackTile({required this.pack, required this.selected, required this.onTap});
-
-  final TopupPack pack;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Material(
-      key: ValueKey('pack-${pack.pesos}'),
-      color: selected ? HiveColors.honeySoft : scheme.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: BorderSide(color: selected ? HiveColors.honey : scheme.outlineVariant, width: selected ? 2 : 1),
-      ),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(14),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
+        const SizedBox(width: 12),
+        Expanded(
           child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              HoneyAmount(pack.honey, style: Theme.of(context).textTheme.titleLarge?.copyWith(color: selected ? HiveColors.propolis : null)),
-              const SizedBox(height: 2),
-              Text(HiveFormat.pesos(pack.pesos), style: Theme.of(context).textTheme.bodySmall?.copyWith(color: selected ? HiveColors.propolis : null)),
+              Text('Profile', style: TextStyle(fontSize: 12, color: look.muted)),
+              Semantics(header: true, child: Text('Honey wallet', style: hiveTitle(26, color: look.ink, height: 1.1))),
             ],
           ),
         ),
-      ),
+      ],
     );
   }
 }

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  What SkillHive may hand to another app: one folder, the cache the app downloads an update into.
+  Android's package installer is a different app, so it gets a content:// URI through the provider
+  in AndroidManifest.xml, and the provider shares only what is named here.
+-->
+<paths>
+    <cache-path name="updates" path="." />
+</paths>

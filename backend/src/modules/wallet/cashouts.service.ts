@@ -326,8 +326,11 @@ export async function tutorSummary(deps: Deps, tutorId: string) {
   const next = open[0];
   const onNextDate = next ? open.filter((c) => c.payoutDate === next.payoutDate) : [];
   const cashoutRules = rules(deps);
+  const tutor = await User.findById(tutorId).select({ 'tutorProfile.followerCount': 1 }).lean();
   return {
     wallet,
+    // Shown in Your hive, and in "your followers will be told" when opening times (FEED_PLAN).
+    followerCount: tutor?.tutorProfile?.followerCount ?? 0,
     // Honey learners paid for upcoming sessions, held until each one is completed.
     incomingHoney: await incomingHoney(tutorId),
     nextPayout: next

@@ -65,14 +65,21 @@ final sessionReviewsProvider = FutureProvider.autoDispose.family<PageOf<Review>,
 });
 
 class TutorProfile {
-  const TutorProfile(this.tutor, this.sessions);
+  const TutorProfile(this.tutor, this.sessions, {this.following});
   final Person tutor;
   final List<SessionCard> sessions;
+
+  /// Null for guests and on your own profile.
+  final bool? following;
 }
 
 final tutorProfileProvider = FutureProvider.autoDispose.family<TutorProfile, String>((ref, id) async {
   final res = await _api(ref).get('/tutors/$id');
-  return TutorProfile(Person.fromJson(res.obj('tutor')), [for (final s in res.objs('sessions')) SessionCard.fromJson(s)]);
+  return TutorProfile(
+    Person.fromJson(res.obj('tutor')),
+    [for (final s in res.objs('sessions')) SessionCard.fromJson(s)],
+    following: res['following'] is bool ? res['following'] as bool : null,
+  );
 });
 
 /// Picture bytes behind the bearer token (avatars, shop items), kept while the app runs.
@@ -184,6 +191,12 @@ final leaderboardProvider = FutureProvider.autoDispose.family<Leaderboard, Leade
   return Leaderboard.fromJson(
     await _api(ref).get('/leaderboard', query: {'board': board, 'role': role, 'sort': sort, 'college': college, 'limit': 50}),
   );
+});
+
+/// The Hall of Fame: the past year's monthly champions, newest first.
+final leaderboardSeasonsProvider = FutureProvider.autoDispose<List<Season>>((ref) async {
+  final res = await _api(ref).get('/leaderboard/seasons', query: {'limit': 12});
+  return [for (final s in res.objs('seasons')) Season.fromJson(s)];
 });
 
 // ---------------------------------------------------------------------------------------------

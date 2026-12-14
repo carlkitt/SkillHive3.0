@@ -40,6 +40,7 @@ class AdminUser {
     this.tutorRating,
     this.tutorRatingCount = 0,
     this.sessionsDone = 0,
+    this.followerCount = 0,
     this.sessionsAttended = 0,
     this.gcashNumber,
     this.gcashName,
@@ -64,6 +65,9 @@ class AdminUser {
   final double? tutorRating;
   final int tutorRatingCount;
   final int sessionsDone;
+
+  /// Learners following this tutor (FEED_PLAN F2).
+  final int followerCount;
   final int sessionsAttended;
   final String? gcashNumber;
   final String? gcashName;
@@ -104,6 +108,7 @@ class AdminUser {
       tutorRating: tutor?.optNumber('ratingAvg'),
       tutorRatingCount: tutor?.integer('ratingCount') ?? 0,
       sessionsDone: tutor?.integer('sessionsDone') ?? 0,
+      followerCount: tutor?.integer('followerCount') ?? 0,
       sessionsAttended: j.integer('sessionsAttended'),
       gcashNumber: gcash?.optStr('number'),
       gcashName: gcash?.optStr('name'),
@@ -937,5 +942,105 @@ class Announcement {
     recipientCount: j.integer('recipientCount'),
     college: j.optStr('college'),
     createdAt: j.date('createdAt'),
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// What learners write and tutors show (FEED_PLAN F7, F9)
+
+/// A review as the admin sees it (`AdminReviewView`): shown or hidden, with its session and tutor.
+class AdminReview {
+  const AdminReview({
+    required this.id,
+    required this.learner,
+    required this.rating,
+    required this.comment,
+    required this.helpfulCount,
+    required this.sessionId,
+    required this.sessionTitle,
+    required this.tutorId,
+    required this.tutorName,
+    required this.hidden,
+    this.hiddenAt,
+    this.hiddenReason,
+    this.createdAt,
+  });
+
+  final String id;
+  final PublicUser? learner;
+  final int rating;
+  final String comment;
+  final int helpfulCount;
+  final String sessionId;
+  final String sessionTitle;
+  final String tutorId;
+  final String tutorName;
+  final bool hidden;
+  final DateTime? hiddenAt;
+  final String? hiddenReason;
+  final DateTime? createdAt;
+
+  String get learnerName => learner?.fullName ?? 'Deleted account';
+
+  factory AdminReview.fromJson(Json j) => AdminReview(
+    id: j.str('id'),
+    learner: PublicUser.maybe(j.optObj('learner')),
+    rating: j.integer('rating'),
+    comment: j.str('comment'),
+    helpfulCount: j.integer('helpfulCount'),
+    sessionId: j.obj('session').str('id'),
+    sessionTitle: j.obj('session').str('title', 'Removed session'),
+    tutorId: j.obj('tutor').str('id'),
+    tutorName: j.obj('tutor').str('fullName', 'Unknown'),
+    hidden: j.flag('hidden'),
+    hiddenAt: j.date('hiddenAt'),
+    hiddenReason: j.optStr('hiddenReason'),
+    createdAt: j.date('createdAt'),
+  );
+}
+
+/// A session picture, newest first on the Pictures page (`AdminPictureView`).
+class AdminPicture {
+  const AdminPicture({
+    required this.id,
+    required this.cardUrl,
+    required this.fullUrl,
+    required this.width,
+    required this.height,
+    required this.sessionId,
+    required this.sessionTitle,
+    required this.sessionActive,
+    required this.tutorId,
+    required this.tutorName,
+    this.color,
+    this.addedAt,
+  });
+
+  final String id;
+  final String cardUrl;
+  final String fullUrl;
+  final int width;
+  final int height;
+  final String? color;
+  final String sessionId;
+  final String sessionTitle;
+  final bool sessionActive;
+  final String tutorId;
+  final String tutorName;
+  final DateTime? addedAt;
+
+  factory AdminPicture.fromJson(Json j) => AdminPicture(
+    id: j.str('id'),
+    cardUrl: j.str('cardUrl'),
+    fullUrl: j.str('fullUrl'),
+    width: j.integer('width', 1),
+    height: j.integer('height', 1),
+    color: j.optStr('color'),
+    sessionId: j.obj('session').str('id'),
+    sessionTitle: j.obj('session').str('title'),
+    sessionActive: j.obj('session').flag('active', true),
+    tutorId: j.obj('tutor').str('id'),
+    tutorName: j.obj('tutor').str('fullName', 'Unknown'),
+    addedAt: j.date('addedAt'),
   );
 }

@@ -19,12 +19,19 @@ String? routeForNotification(NotificationItem n) {
     'review.new' || 'tutor_application.approved' => '/hive',
     'tutor_application.rejected' => '/apply-tutor',
     'support.reply' => data.optStr('conversationId') != null ? '/chat/${data.str('conversationId')}' : '/chat',
+    // The feed (FEED_PLAN F5, F9).
+    'tutor.posted' => data.optStr('sessionId') != null ? '/session/${data.str('sessionId')}' : '/home',
+    'tutor.followed' => '/hive',
+    'session.image_removed' => data.optStr('sessionId') != null ? '/hive/session/${data.str('sessionId')}/pictures' : '/hive',
     _ when n.type.startsWith('slot.') || n.type.startsWith('booking.') || n.type.startsWith('session.') || n.type.startsWith('review.') => '/bookings',
     _ => null,
   };
 }
 
 IconData _iconFor(String type) {
+  if (type == 'tutor.posted') return Icons.dynamic_feed_rounded;
+  if (type == 'tutor.followed') return Icons.person_add_alt_1_rounded;
+  if (type == 'session.image_removed') return Icons.hide_image_outlined;
   if (type.startsWith('topup') || type.startsWith('wallet')) return Icons.account_balance_wallet_rounded;
   if (type.startsWith('cashout')) return Icons.payments_rounded;
   if (type.startsWith('slot') || type.startsWith('booking') || type.startsWith('session')) return Icons.event_rounded;

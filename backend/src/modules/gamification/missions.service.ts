@@ -7,8 +7,9 @@ import { Mission, type MissionDoc, type MissionEvent, type MissionPeriod } from 
 import { MissionProgress, type MissionProgressDoc } from '../../models/mission-progress.js';
 import { User } from '../../models/user.js';
 import { notify } from '../notifications/notifications.service.js';
+import { localDate } from '../wallet/money.js';
 import { levelProgress, type LevelProgress } from './levels.js';
-import { periodEnd, periodKey } from './periods.js';
+import { periodEnd, periodKey, shiftDate, weekStartDate } from './periods.js';
 import { addXp, announceLevelUps, changePoints, type LevelUp } from './points.service.js';
 
 /**
@@ -116,6 +117,8 @@ export interface MissionView {
   key: string;
   title: string;
   period: MissionPeriod;
+  /** What counts toward it (the app picks the mission's icon from it). */
+  event: MissionEvent;
   target: number;
   /** Never above the target. */
   count: number;
@@ -132,6 +135,7 @@ function toMissionView(m: MissionDoc, p: MissionProgressDoc | undefined, resetsA
     key: m.key,
     title: m.title,
     period: m.period,
+    event: m.event,
     target: m.target,
     count: Math.min(p?.count ?? 0, m.target),
     rewardPoints: m.rewardPoints,
@@ -142,11 +146,54 @@ function toMissionView(m: MissionDoc, p: MissionProgressDoc | undefined, resetsA
   };
 }
 
+export interface StreakView {
+  /** Days in a row the user opened the app, up to today (or yesterday, until today counts). */
+  days: number;
+  /** Today counts already. */
+  today: boolean;
+  /** This week, Monday to Sunday: the days the user opened the app. */
+  week: boolean[];
+}
+
 export interface MissionsOverview {
   progress: LevelProgress & { points: number };
-  /** Rewards waiting: the number on the floating mission bee. */
+  /** Rewards waiting: the number on the Missions button. */
   claimable: number;
   missions: MissionView[];
+  /** Null while no daily login mission is switched on for the user: it is what counts the days. */
+  streak: StreakView | null;
+}
+
+/** How far back a streak is counted. */
+const STREAK_LOOKBACK_DAYS = 366;
+
+/**
+ * The day streak on Home, read from the daily login missions' counts: a day with a count is a
+ * day the user signed in or the app renewed its session (auth.service tracks both as `login`).
+ */
+async function loginStreak(
+  deps: Deps,
+  userId: string,
+  loginMissions: readonly Pick<MissionDoc, '_id'>[],
+  now: Date,
+): Promise<StreakView | null> {
+  if (loginMissions.length === 0) return null;
+  const tz = deps.config.timezone;
+  const today = localDate(now, tz);
+  const rows = await MissionProgress.find({
+    user: userId,
+    mission: { $in: loginMissions.map((m) => m._id) },
+    periodKey: { $gte: `D${shiftDate(today, -STREAK_LOOKBACK_DAYS)}`, $lte: `D${today}` },
+    count: { $gt: 0 },
+  })
+    .select({ periodKey: 1 })
+    .lean();
+  const seen = new Set(rows.map((r) => r.periodKey.slice(1)));
+  const todayCounts = seen.has(today);
+  let days = 0;
+  for (let day = todayCounts ? today : shiftDate(today, -1); seen.has(day); day = shiftDate(day, -1)) days += 1;
+  const monday = weekStartDate(now, tz);
+  return { days, today: todayCounts, week: Array.from({ length: 7 }, (_, i) => seen.has(shiftDate(monday, i))) };
 }
 
 /** Today's and this week's missions with the user's progress, plus level progress and points. */
@@ -168,10 +215,12 @@ export async function listMissions(deps: Deps, userId: string): Promise<Missions
   const resets = { daily: periodEnd('daily', now, tz), weekly: periodEnd('weekly', now, tz) };
 
   const views = missions.map((m) => toMissionView(m, byMission.get(`${String(m._id)}:${keys[m.period]}`), resets[m.period]));
+  const loginMissions = missions.filter((m) => m.event === 'login' && m.period === 'daily');
   return {
     progress: { ...levelProgress(user.xp, user.level, deps.config.business.levelXp), points: user.points },
     claimable: views.filter((v) => v.completed && !v.claimed).length,
     missions: views,
+    streak: await loginStreak(deps, userId, loginMissions, now),
   };
 }
 

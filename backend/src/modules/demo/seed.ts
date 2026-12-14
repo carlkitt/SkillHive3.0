@@ -28,7 +28,11 @@ import { targetProblems } from '../import/v1-import.js';
 import { endLive, goLive } from '../live/live.service.js';
 import { approveRegistration, registerSchema, submitRegistration } from '../registrations/registrations.service.js';
 import { importRoster } from '../registrations/roster.service.js';
+import type { ReactionKind } from '../../models/reaction.js';
+import { addSessionPicture } from '../pictures/pictures.service.js';
 import { reviewBooking, reviewSchema } from '../reviews/reviews.service.js';
+import { followTutor } from '../social/follows.service.js';
+import { setReaction } from '../social/reactions.service.js';
 import { applyTutorSchema, submitTutorApplication, tutorProfileSchema, updateTutorProfile } from '../tutor/applications.service.js';
 import { createSession, createSessionSchema } from '../tutor/sessions.service.js';
 import { createSlotsSchema, createSlots, getSeatLimit } from '../tutor/slots.service.js';
@@ -205,6 +209,10 @@ interface ClassPlan {
   venue?: string;
   capacity: number;
   topic?: string;
+  /** What the topic covers. */
+  description?: string;
+  /** The topic's own price; the session's when left out. */
+  priceHoney?: number;
   learners: LearnerKey[];
 }
 
@@ -239,14 +247,26 @@ const PAST: (ClassPlan & { reviews: Partial<Record<LearnerKey, [number, string]>
 
 /** Classes still to come; some already booked (Rico's accounting class is full). */
 const UPCOMING: ClassPlan[] = [
-  { session: 'python', day: 1, from: '18:00', to: '19:30', mode: 'online', capacity: 15, topic: 'Lists and for loops', learners: ['karen', 'daniel'] },
+  {
+    session: 'python', day: 1, from: '18:00', to: '19:30', mode: 'online', capacity: 15, topic: 'Lists and for loops', priceHoney: 40,
+    description: 'Store many values in a list, then walk through them with for loops. You leave with a small grade calculator.',
+    learners: ['karen', 'daniel'],
+  },
   { session: 'figma', day: 2, from: '13:00', to: '14:30', mode: 'online', capacity: 8, learners: ['miguel'] },
   { session: 'accounting', day: 2, from: '16:00', to: '17:00', mode: 'face_to_face', venue: 'CBA Lobby Study Area', capacity: 2, learners: ['ana', 'miguel'] },
   { session: 'web', day: 3, from: '10:00', to: '12:00', mode: 'face_to_face', venue: 'Computer Lab 2, CCS Building', capacity: 20, learners: ['ana', 'jessa'] },
   { session: 'stats', day: 4, from: '09:00', to: '10:30', mode: 'online', capacity: 5, topic: 'The normal curve', learners: ['jessa'] },
   { session: 'speaking', day: 5, from: '17:00', to: '18:00', mode: 'online', capacity: 2, learners: [] },
-  { session: 'java', day: 6, from: '15:00', to: '16:30', mode: 'online', capacity: 10, topic: 'Exceptions and file I/O', learners: [] },
-  { session: 'python', day: 8, from: '18:00', to: '19:30', mode: 'online', capacity: 15, topic: 'Functions', learners: [] },
+  {
+    session: 'java', day: 6, from: '15:00', to: '16:30', mode: 'online', capacity: 10, topic: 'Exceptions and file I/O', priceHoney: 70,
+    description: 'Catch what goes wrong, then read and write files safely. We finish a small to-do app that saves its list.',
+    learners: [],
+  },
+  {
+    session: 'python', day: 8, from: '18:00', to: '19:30', mode: 'online', capacity: 15, topic: 'Functions', priceHoney: 55,
+    description: 'Write your own functions with parameters and return values, and split one long program into tidy pieces.',
+    learners: [],
+  },
   { session: 'sql', day: 8, from: '10:00', to: '11:30', mode: 'face_to_face', venue: 'Room 301, CCS Building', capacity: 10, learners: [] },
   { session: 'calculus', day: 9, from: '13:00', to: '14:30', mode: 'face_to_face', venue: 'Room 204, Education Building', capacity: 5, learners: [] },
   { session: 'physics', day: 11, from: '15:00', to: '16:30', mode: 'online', capacity: 5, learners: [] },
@@ -339,6 +359,111 @@ function idCardArt(color: string): Promise<Buffer> {
     `<rect x="310" y="170" width="420" height="34" rx="10" fill="#D9CDB4"/><rect x="310" y="240" width="320" height="26" rx="8" fill="#E5DBC6"/>` +
     `<rect x="310" y="300" width="360" height="26" rx="8" fill="#E5DBC6"/><rect x="310" y="360" width="240" height="26" rx="8" fill="#E5DBC6"/></svg>`;
   return sharp(Buffer.from(svg)).png().toBuffer();
+}
+
+/** How many pictures each session shows in the feed: every layout from none to six. */
+const PICTURES: Record<SessionKey, number> = {
+  python: 3,
+  java: 1,
+  web: 4,
+  sql: 2,
+  figma: 6,
+  calculus: 2,
+  stats: 0,
+  physics: 1,
+  accounting: 5,
+  speaking: 0,
+};
+
+/** Learners following tutors (FEED_PLAN): they hear about the classes those tutors open below. */
+const FOLLOWS: [LearnerKey, TutorKey][] = [
+  ['ana', 'maria'],
+  ['ana', 'liza'],
+  ['miguel', 'jorge'],
+  ['miguel', 'maria'],
+  ['jessa', 'liza'],
+  ['karen', 'maria'],
+  ['daniel', 'jorge'],
+];
+
+/** Reactions to sessions in the feed. */
+const REACTIONS: [LearnerKey | TutorKey, SessionKey, ReactionKind][] = [
+  ['ana', 'python', 'love'],
+  ['miguel', 'python', 'like'],
+  ['karen', 'python', 'like'],
+  ['jessa', 'python', 'wow'],
+  ['ana', 'calculus', 'like'],
+  ['jessa', 'calculus', 'love'],
+  ['miguel', 'figma', 'love'],
+  ['daniel', 'figma', 'wow'],
+  ['karen', 'figma', 'haha'],
+  ['liza', 'web', 'like'],
+  ['miguel', 'sql', 'like'],
+  ['ana', 'accounting', 'sad'],
+];
+
+const hexPoints = (cx: number, cy: number, r: number) =>
+  Array.from({ length: 6 }, (_, i) => {
+    const a = (Math.PI / 3) * i + Math.PI / 6;
+    return `${(cx + r * Math.cos(a)).toFixed(1)},${(cy + r * Math.sin(a)).toFixed(1)}`;
+  }).join(' ');
+
+/**
+ * A made-up class picture in the category's colour: a honeycomb, a laptop with code, a notebook
+ * or a board with a chart. Shapes only: text in an SVG would depend on the fonts of the PC
+ * running the seed.
+ */
+function sessionArt(color: string, scene: number, portrait: boolean): Promise<Buffer> {
+  const w = portrait ? 1000 : 1600;
+  const h = portrait ? 1250 : 1000;
+  const cx = w / 2;
+  const cy = h / 2;
+  const u = Math.min(w, h) / 10;
+  let body = '';
+  switch (scene % 4) {
+    case 0:
+      for (let row = -1; row < h / (u * 1.5) + 1; row++) {
+        for (let col = -1; col < w / (u * 1.75) + 1; col++) {
+          const x = col * u * 1.75 + (row % 2 ? u * 0.87 : 0);
+          const y = row * u * 1.5;
+          const opacity = ((row * 7 + col * 3) % 5) / 10 + 0.08;
+          body += `<polygon points="${hexPoints(x, y, u * 0.82)}" fill="#FFFFFF" fill-opacity="${opacity.toFixed(2)}"/>`;
+        }
+      }
+      body += `<polygon points="${hexPoints(cx, cy, u * 2.4)}" fill="#FFE07A" stroke="#22180F" stroke-width="${u * 0.12}"/>`;
+      break;
+    case 1:
+      body +=
+        `<rect x="${cx - u * 3.6}" y="${cy - u * 2.6}" width="${u * 7.2}" height="${u * 4.6}" rx="${u * 0.3}" fill="#22180F"/>` +
+        `<rect x="${cx - u * 3.3}" y="${cy - u * 2.3}" width="${u * 6.6}" height="${u * 4}" rx="${u * 0.12}" fill="#2B2B3A"/>` +
+        `<path d="M${cx - u * 4.4} ${cy + u * 2.3} h${u * 8.8} l${-u * 0.5} ${u * 0.7} h${-u * 7.8} z" fill="#E5DBC6"/>`;
+      for (let i = 0; i < 7; i++) {
+        const lw = [3.8, 2.6, 4.6, 1.8, 3.2, 4.2, 2.2][i]! * u;
+        const fill = ['#FFE07A', '#8FD3FF', '#F7A21B', '#B8AEF0', '#A7E8BD', '#FFFFFF', '#F6B5A0'][i]!;
+        body += `<rect x="${cx - u * 2.9 + (i % 3) * u * 0.4}" y="${cy - u * 1.9 + i * u * 0.5}" width="${lw}" height="${u * 0.22}" rx="${u * 0.11}" fill="${fill}"/>`;
+      }
+      break;
+    case 2:
+      body += `<rect x="${cx - u * 2.6}" y="${cy - u * 3.4}" width="${u * 5.2}" height="${u * 6.8}" rx="${u * 0.25}" fill="#FFFDF6" transform="rotate(-6 ${cx} ${cy})"/>`;
+      for (let i = 0; i < 9; i++) {
+        body += `<rect x="${cx - u * 2}" y="${cy - u * 2.6 + i * u * 0.62}" width="${u * (i % 3 === 2 ? 2.6 : 4)}" height="${u * 0.1}" fill="${color}" fill-opacity="0.55" transform="rotate(-6 ${cx} ${cy})"/>`;
+      }
+      body += `<rect x="${cx + u * 2.4}" y="${cy - u * 3}" width="${u * 0.45}" height="${u * 5.6}" rx="${u * 0.1}" fill="#F7A21B" transform="rotate(18 ${cx} ${cy})"/>`;
+      break;
+    default:
+      body += `<rect x="${cx - u * 4}" y="${cy - u * 3}" width="${u * 8}" height="${u * 6}" rx="${u * 0.3}" fill="#FFFFFF" stroke="#22180F" stroke-width="${u * 0.12}"/>`;
+      for (let i = 0; i < 5; i++) {
+        const bh = [1.6, 3.2, 2.2, 4.2, 2.8][i]! * u;
+        body += `<rect x="${cx - u * 3 + i * u * 1.25}" y="${cy + u * 2.2 - bh}" width="${u * 0.8}" height="${bh}" rx="${u * 0.12}" fill="${i % 2 ? color : '#F7A21B'}"/>`;
+      }
+      body += `<rect x="${cx - u * 3.3}" y="${cy + u * 2.2}" width="${u * 6.6}" height="${u * 0.1}" fill="#22180F"/>`;
+  }
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">` +
+    `<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${color}"/>` +
+    `<stop offset="1" stop-color="${color}" stop-opacity="0.55"/></linearGradient></defs>` +
+    `<rect width="${w}" height="${h}" fill="#FFF8E7"/><rect width="${w}" height="${h}" fill="url(#g)"/>${body}</svg>`;
+  return sharp(Buffer.from(svg)).jpeg({ quality: 88 }).toBuffer();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -473,6 +598,7 @@ export async function seedDemo(deps: Deps): Promise<SeedReport> {
 
   // Sessions.
   const sessionIds = new Map<SessionKey, string>();
+  let pictures = 0;
   for (const s of SESSIONS) {
     const view = await createSession(
       d,
@@ -480,6 +606,13 @@ export async function seedDemo(deps: Deps): Promise<SeedReport> {
       createSessionSchema.parse({ categoryId: categoryIds.get(s.category), title: s.title, description: s.description, skills: s.skills, priceHoney: s.priceHoney }),
     );
     sessionIds.set(s.key, view.id);
+    // Pictures before the first times open, as a tutor adds them in the session editor.
+    const category = CATEGORIES.find((c) => c.slug === s.category)!;
+    for (let i = 0; i < PICTURES[s.key]; i++) {
+      const art = await sessionArt(category.color, i + s.key.length, (i + s.key.length) % 3 === 2);
+      await addSessionPicture(d, id(s.tutor), new Types.ObjectId(view.id), art);
+      pictures += 1;
+    }
   }
   const tutorOf = (key: SessionKey) => SESSIONS.find((s) => s.key === key)!.tutor;
 
@@ -500,6 +633,8 @@ export async function seedDemo(deps: Deps): Promise<SeedReport> {
             venue: c.venue,
             capacity,
             topic: c.topic,
+            description: c.description,
+            priceHoney: c.priceHoney,
           },
         ],
       }),
@@ -531,6 +666,9 @@ export async function seedDemo(deps: Deps): Promise<SeedReport> {
 
   // From here on, the real time.
   at = null;
+
+  // Followers, before the classes to come open: those post to the feed and tell them.
+  for (const [learner, tutor] of FOLLOWS) await followTutor(d, id(learner), new Types.ObjectId(id(tutor)), {});
 
   // Daniel wants to tutor too: his application waits for the admin.
   await submitTutorApplication(
@@ -578,6 +716,7 @@ export async function seedDemo(deps: Deps): Promise<SeedReport> {
       upcomingBookings += 1;
     }
   }
+  for (const [who, session, kind] of REACTIONS) await setReaction(id(who), new Types.ObjectId(sessionIds.get(session)), kind);
   const javaSlot = upcomingSlots[UPCOMING.findIndex((c) => c.session === 'java')]!;
   await addCartItem(d, id('miguel'), addCartItemSchema.parse({ slotId: javaSlot }));
 
@@ -632,6 +771,9 @@ export async function seedDemo(deps: Deps): Promise<SeedReport> {
       rosterStudents: rosterRows.length,
       accounts: accounts.length,
       sessions: SESSIONS.length,
+      sessionPictures: pictures,
+      follows: FOLLOWS.length,
+      reactions: REACTIONS.length,
       pastClasses: PAST.length,
       reviews,
       upcomingSlots: UPCOMING.length,

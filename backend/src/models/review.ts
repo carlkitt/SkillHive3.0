@@ -21,6 +21,11 @@ const reviewSchema = new Schema(
     comment: { type: String, trim: true, maxlength: 1000, default: '' },
     helpful: { type: [{ type: Schema.Types.ObjectId, ref: 'User' }], default: [] },
     helpfulCount: wholeNumber(0),
+
+    // Hidden by an admin (FEED_PLAN F7): left out of every list and of the ratings.
+    hiddenAt: { type: Date },
+    hiddenBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    hiddenReason: { type: String, trim: true, maxlength: 300 },
   },
   { collection: 'reviews', timestamps: true },
 );

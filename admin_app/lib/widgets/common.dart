@@ -65,7 +65,13 @@ class AsyncView<T> extends StatelessWidget {
   }
 }
 
-String messageOf(Object error) => error is ApiException ? error.displayMessage : 'Something went wrong: $error';
+/// What an admin is told. Anything that isn't the server's own sentence stays in the debug log:
+/// a raw network error names the host it tried, and the server's address is never shown.
+String messageOf(Object error) {
+  if (error is ApiException) return error.displayMessage;
+  debugPrint('Unexpected error: $error');
+  return 'Something went wrong. Try again.';
+}
 
 class ErrorPanel extends StatelessWidget {
   const ErrorPanel({super.key, required this.error, this.onRetry});
@@ -607,6 +613,8 @@ class FilterDropdown<T> extends StatelessWidget {
       child: DropdownButtonFormField<T>(
         initialValue: value,
         isDense: true,
+        // The chosen option shortens with "…" rather than overflowing the 200 px.
+        isExpanded: true,
         decoration: InputDecoration(labelText: label, isDense: true),
         items: [for (final (v, l) in options) DropdownMenuItem(value: v, child: Text(l, overflow: TextOverflow.ellipsis))],
         onChanged: (v) {

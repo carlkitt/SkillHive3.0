@@ -2,6 +2,7 @@ import type { Config } from './config/env.js';
 import type { Logger } from './lib/logger.js';
 import { FileStorage } from './modules/files/storage.js';
 import { createVideoService, type VideoService } from './modules/live/video.js';
+import { ReleaseStore } from './modules/updates/release-store.js';
 import { createPaymongoClient, type PaymongoClient } from './modules/wallet/paymongo.js';
 import { Realtime } from './realtime/realtime.js';
 
@@ -11,6 +12,8 @@ export interface Deps {
   logger: Logger;
   now: () => Date;
   storage: FileStorage;
+  /** Published app builds (Windows installer, Android APK) that installed apps update to. */
+  releases: ReleaseStore;
   realtime: Realtime;
   /** Null when PAYMONGO_SECRET_KEY isn't set (development without keys): top-ups are off. */
   paymongo: PaymongoClient | null;
@@ -27,6 +30,7 @@ export function createDeps(config: Config, logger: Logger, overrides: Partial<De
     logger,
     now: () => new Date(),
     storage: new FileStorage(config.uploadsDir),
+    releases: new ReleaseStore(config.releasesDir),
     realtime: new Realtime(),
     paymongo: config.paymongo.secretKey ? createPaymongoClient(config.paymongo.secretKey) : null,
     video: createVideoService(config.livekit),

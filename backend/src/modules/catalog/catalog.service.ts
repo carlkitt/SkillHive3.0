@@ -9,6 +9,8 @@ import { Slot } from '../../models/slot.js';
 import { TutoringSession } from '../../models/tutoring-session.js';
 import { User } from '../../models/user.js';
 import { objectIdSchema, pageSchema, toPage, type Page } from '../../http/validate.js';
+import { followedAmong } from '../social/follows.service.js';
+import { myReactions } from '../social/reactions.service.js';
 import { toPublicUser, type PublicUser } from '../users/presenter.js';
 import {
   TUTOR_PUBLIC_FIELDS,
@@ -34,7 +36,7 @@ import {
 const FAR_FUTURE = new Date(8.64e15);
 
 /** Joins the tutor (public fields, must be an active tutor) and the category (must be active). */
-const visibleStages: PipelineStage[] = [
+export const visibleStages: PipelineStage[] = [
   {
     $lookup: {
       from: 'users',
@@ -122,6 +124,16 @@ async function sessionRows(match: Record<string, unknown>, now: Date, tail: Pipe
   ]);
 }
 
+/** The tutor of a session learners can see (active, with an active tutor and category), or null. */
+export async function visibleSessionTutor(sessionId: Types.ObjectId): Promise<Types.ObjectId | null> {
+  const [row] = await TutoringSession.aggregate<{ tutor: Types.ObjectId }>([
+    { $match: { _id: sessionId, active: true } },
+    ...visibleStages,
+    { $project: { tutor: 1 } },
+  ]);
+  return row?.tutor ?? null;
+}
+
 // ---------------------------------------------------------------- categories
 
 export async function listCategories(): Promise<(CategoryView & { sessionCount: number })[]> {
@@ -156,32 +168,46 @@ export async function listCategorySessions(
 
 // ---------------------------------------------------------------- sessions, slots, tutors
 
-export async function getSession(deps: Deps, sessionId: Types.ObjectId): Promise<SessionDetail> {
+/** A session's page. Signed in, it also says the viewer's reaction and whether they follow the tutor. */
+export async function getSession(deps: Deps, sessionId: Types.ObjectId, viewerId: string | null = null): Promise<SessionDetail> {
   const [row] = await sessionRows({ _id: sessionId }, deps.now(), []);
   if (!row) throw notFound('Session not found.');
-  return toSessionDetail(row);
+  if (!viewerId) return toSessionDetail(row);
+  const tutorId = String(row.tutorDoc._id);
+  const [mine, followed] = await Promise.all([myReactions(viewerId, [row._id]), followedAmong(viewerId, [tutorId])]);
+  return toSessionDetail(row, {
+    mine: mine.get(String(row._id)) ?? null,
+    following: viewerId === tutorId ? null : followed.has(tutorId),
+  });
 }
 
-/** Slots a learner can still see on the session page: not cancelled and not over, soonest first. */
+/**
+ * The session's topics a learner can still see on its page (each a slot with its own title,
+ * description and price): not cancelled and not over, soonest first.
+ */
 export async function listSessionSlots(deps: Deps, sessionId: Types.ObjectId): Promise<SlotView[]> {
   const now = deps.now();
-  const [visible] = await sessionRows({ _id: sessionId }, now, [{ $project: { _id: 1 } }]);
+  const [visible] = await sessionRows({ _id: sessionId }, now, [{ $project: { _id: 1, priceHoney: 1 } }]);
   if (!visible) throw notFound('Session not found.');
   const slots = await Slot.find({ session: sessionId, status: { $in: ['scheduled', 'live'] }, endsAt: { $gt: now } })
     .sort({ startsAt: 1 })
     .limit(100)
     .lean();
-  return slots.map(toSlotView);
+  return slots.map((s) => toSlotView(s, visible.priceHoney));
 }
 
 export async function getTutorProfile(
   deps: Deps,
   tutorId: Types.ObjectId,
-): Promise<{ tutor: PublicUser; sessions: SessionCard[] }> {
+  viewerId: string | null = null,
+): Promise<{ tutor: PublicUser; sessions: SessionCard[]; following: boolean | null }> {
   const tutor = await User.findOne({ _id: tutorId, status: 'active', roles: 'tutor' }).select(TUTOR_PUBLIC_FIELDS).lean();
   if (!tutor) throw notFound('Tutor not found.');
   const rows = await sessionRows({ tutor: tutorId }, deps.now(), [...sortStages('recommended'), { $limit: 50 }]);
-  return { tutor: toPublicUser(tutor), sessions: rows.map(toSessionCard) };
+  // Null for guests and on one's own page: there is nothing to follow.
+  const following =
+    viewerId && viewerId !== String(tutorId) ? (await followedAmong(viewerId, [tutorId])).has(String(tutorId)) : null;
+  return { tutor: toPublicUser(tutor), sessions: rows.map(toSessionCard), following };
 }
 
 // ---------------------------------------------------------------- featured tutors

@@ -7,6 +7,7 @@ import '../app/config.dart';
 import '../app/session.dart';
 import '../data/providers.dart';
 import '../models/models.dart';
+import 'pictures.dart';
 
 /// The SkillHive app's building blocks on top of skillhive_core's theme.
 
@@ -441,7 +442,7 @@ class SessionTile extends StatelessWidget {
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              PersonAvatar.tutor(session.tutor, size: 48),
+              if (session.cover != null) CoverThumb(url: session.cover!) else PersonAvatar.tutor(session.tutor, size: 48),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
@@ -461,14 +462,14 @@ class SessionTile extends StatelessWidget {
                           if (next.live) const LiveBadge(),
                           Text(next.live ? 'Live now' : next.when, style: theme.textTheme.bodySmall),
                         ] else
-                          Text('No open times yet', style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+                          Text('No topics open yet', style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
                       ],
                     ),
                   ],
                 ),
               ),
-              const SizedBox(width: 8),
-              HoneyAmount(session.priceHoney, style: theme.textTheme.titleMedium),
+              // The cheapest open topic; nothing before a topic opens.
+              if (session.priceHoney > 0) ...[const SizedBox(width: 8), HoneyAmount(session.priceHoney, style: theme.textTheme.titleMedium)],
             ],
           ),
         ),

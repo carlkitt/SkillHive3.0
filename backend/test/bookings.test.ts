@@ -177,7 +177,20 @@ describe('booking a seat', () => {
 
     const mine = await as('ana').get('/bookings');
     expect((mine.body as { items: { id: string }[] }).items.map((b) => b.id)).toContain(bookingId);
-    expect((await as('ana').get(`/bookings/${bookingId}`)).body).toMatchObject({ booking: { id: bookingId } });
+    // What the Bookings page shows of the session: what it's about, its hive and its cover.
+    expect((await as('ana').get(`/bookings/${bookingId}`)).body).toMatchObject({
+      booking: {
+        id: bookingId,
+        session: {
+          id: id['java'],
+          title: 'Java Fundamentals',
+          description: 'Java Fundamentals.',
+          skills: [],
+          category: { id: String(categoryId), name: 'Programming' },
+          picture: null,
+        },
+      },
+    });
     // Nobody else sees it, or can cancel it.
     expect((await as('ben').get(`/bookings/${bookingId}`)).status).toBe(404);
     expect((await as('ben').post(`/bookings/${bookingId}/cancel`)).status).toBe(404);

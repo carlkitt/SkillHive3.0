@@ -28,7 +28,7 @@ const bookingSchema = new Schema(
 
     status: { type: String, enum: BOOKING_STATUSES, default: 'confirmed' },
     escrow: { type: String, enum: ESCROW_STATES, default: 'held' },
-    /** The session's price when booked; the tutor earns all of it (SkillHive funds vouchers). */
+    /** The topic's (slot's) price when booked; the tutor earns all of it (SkillHive funds vouchers). */
     priceHoney: { ...wholeNumber(0), min: 1 },
     discountHoney: wholeNumber(0),
     /** What the learner paid: price − discount. Refunds return exactly this. */

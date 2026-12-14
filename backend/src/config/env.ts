@@ -102,8 +102,11 @@ const envSchema = z
     RATE_LIMIT_LOGIN_PER_15_MIN: z.coerce.number().int().min(1).default(10),
     RATE_LIMIT_AUTH_PER_15_MIN: z.coerce.number().int().min(1).default(60),
     RATE_LIMIT_API_PER_MIN: z.coerce.number().int().min(1).default(300),
+    RATE_LIMIT_SOCIAL_PER_MIN: z.coerce.number().int().min(1).default(60),
 
     UPLOADS_DIR: z.string().default('./uploads'),
+    // App builds offered to installed apps (Windows installer, Android APK): see modules/updates.
+    RELEASES_DIR: z.string().default('./releases'),
     BUSINESS_TIMEZONE: z.string().default('Asia/Manila'),
 
     PAYMONGO_SECRET_KEY: optionalString,
@@ -222,8 +225,10 @@ function toConfig(env: z.infer<typeof envSchema>) {
       loginPer15Min: env.RATE_LIMIT_LOGIN_PER_15_MIN,
       authPer15Min: env.RATE_LIMIT_AUTH_PER_15_MIN,
       apiPerMin: env.RATE_LIMIT_API_PER_MIN,
+      socialPerMin: env.RATE_LIMIT_SOCIAL_PER_MIN,
     },
     uploadsDir: env.UPLOADS_DIR,
+    releasesDir: env.RELEASES_DIR,
     timezone: env.BUSINESS_TIMEZONE,
     paymongo: { secretKey: env.PAYMONGO_SECRET_KEY, webhookSecret: env.PAYMONGO_WEBHOOK_SECRET },
     livekit: { url: env.LIVEKIT_URL, apiKey: env.LIVEKIT_API_KEY, apiSecret: env.LIVEKIT_API_SECRET },

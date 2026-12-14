@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:app_links/app_links.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -60,7 +62,7 @@ String? routeForLink(Uri uri) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Pictures (ID photo at sign-up, profile photo)
+// Pictures (ID photo at sign-up, profile photo, session pictures)
 
 class PickedImage {
   const PickedImage(this.name, this.bytes);
@@ -71,6 +73,12 @@ class PickedImage {
 abstract class PhotoPicker {
   /// [camera]: take a photo (phones); otherwise pick a file.
   Future<PickedImage?> pick({bool camera = false});
+
+  /// Several pictures from the gallery (a file dialog on Windows), at most [limit].
+  Future<List<PickedImage>> pickMany({int limit = 6});
+
+  /// Whether this device can take a photo (phones).
+  bool get hasCamera;
 }
 
 class SystemImages implements PhotoPicker {
@@ -87,6 +95,17 @@ class SystemImages implements PhotoPicker {
     if (file == null) return null;
     return PickedImage(file.name, await file.readAsBytes());
   }
+
+  @override
+  Future<List<PickedImage>> pickMany({int limit = 6}) async {
+    // Phones shrink while picking (and turn HEIC into JPEG); the app shrinks again on every
+    // platform before upload, which also drops the photo's other data.
+    final files = await _picker.pickMultiImage(maxWidth: 2048, maxHeight: 2048, imageQuality: 90, limit: limit >= 2 ? limit : null);
+    return [for (final f in files.take(limit)) PickedImage(f.name, await f.readAsBytes())];
+  }
+
+  @override
+  bool get hasCamera => !kIsWeb && (Platform.isAndroid || Platform.isIOS);
 }
 
 final imagesProvider = Provider<PhotoPicker>((ref) => SystemImages());

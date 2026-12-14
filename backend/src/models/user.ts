@@ -63,6 +63,8 @@ const userSchema = new Schema(
       ratingAvg: { type: Number, min: 0, max: 5 },
       ratingCount: wholeNumber(0),
       sessionsDone: wholeNumber(0),
+      /** Active follows; changed in the same transaction as the follow (FEED_PLAN). */
+      followerCount: wholeNumber(0),
       approvedAt: { type: Date },
       gcash: {
         number: { type: String, trim: true },
